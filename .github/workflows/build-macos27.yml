@@ -21,7 +21,7 @@ on:
         type: string
       unixnu_rev:
         description: "UniXNU/UniXNU commit or branch"
-        default: "4a9aab7"
+        default: "4a9aab78c1f42c1819ad8e994da7743e4ad1e14a"
         type: string
       nativemetal_rev:
         description: "K1ym/NativeMetal-wuji branch or commit SHA"
