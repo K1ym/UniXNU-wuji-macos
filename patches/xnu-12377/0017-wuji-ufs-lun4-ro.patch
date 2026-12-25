@@ -1,0 +1,157 @@
+Subject: Export read-only UFS LUN 4 reader for WCN7860 modem_a firmware (xnu-12377)
+
+Strictly read-only wuji_ufs_lun4_capacity() and wuji_ufs_lun4_read(),
+serialized on wuji_ufs_cmd_lock without touching LUN 0 state.
+
+diff --git a/bsd/dev/wuji_ufs.c b/bsd/dev/wuji_ufs.c
+index 3938739..4e9729b 100644
+--- a/bsd/dev/wuji_ufs.c
++++ b/bsd/dev/wuji_ufs.c
+@@ -2945,3 +2945,147 @@ wuji_ufs_rootdev(dev_t *dev, char *bsd_name, size_t bsd_name_len)
+ 	return 0;
+ #endif
+ }
++
++/*
++ * Strictly read-only UFS LUN 4 accessor for WCN7860 modem_a firmware loading.
++ * Uses only ufs_command_unlocked(4, ..., to_device=FALSE) under wuji_ufs_cmd_lock
++ * with a dedicated LUN 4 copy path (never touches LUN 0 state, wuji_ufs.bounce,
++ * or wuji_ufs_bounce_lock, and never issues any WRITE command).
++ */
++#define WUJI_UFS_LUN4 4U
++static uint64_t  wuji_ufs_lun4_blocks;
++static uint32_t  wuji_ufs_lun4_block_bytes;
++static boolean_t wuji_ufs_lun4_ready;
++
++int wuji_ufs_lun4_capacity(uint64_t *blocks_out, uint32_t *block_bytes_out);
++int wuji_ufs_lun4_read(uint64_t lba, uint32_t count, void *dst);
++
++static int
++wuji_ufs_lun4_probe_locked(void)
++{
++	static const uint8_t tur[6] = { 0x00, 0, 0, 0, 0, 0 };
++	uint8_t cap_cdb[10] = { 0 };
++	uint32_t ocs = 0;
++	uint32_t last_lba, block_size;
++	int error = 0;
++
++	if (wuji_ufs_lun4_ready) {
++		return 0;
++	}
++	if (!wuji_ufs.ready || wuji_ufs.data == NULL || wuji_ufs.dma_blocks == 0) {
++		return ENXIO;
++	}
++
++	/* Clear initial UNIT ATTENTION on LUN 4 via read-only TEST UNIT READY. */
++	for (unsigned attempt = 0; attempt < 4; attempt++) {
++		error = ufs_command_unlocked(WUJI_UFS_LUN4, tur, sizeof(tur), 0, FALSE, &ocs);
++		if (error == 0) {
++			break;
++		}
++	}
++
++	/* READ CAPACITY(10) on LUN 4 (strictly data-in, to_device = FALSE). */
++	cap_cdb[0] = 0x25;
++	error = ufs_command_unlocked(WUJI_UFS_LUN4, cap_cdb, sizeof(cap_cdb), 8, FALSE, &ocs);
++	if (error != 0) {
++		return error;
++	}
++	last_lba = ((uint32_t)wuji_ufs.data[0] << 24) |
++	    ((uint32_t)wuji_ufs.data[1] << 16) |
++	    ((uint32_t)wuji_ufs.data[2] << 8) | (uint32_t)wuji_ufs.data[3];
++	block_size = ((uint32_t)wuji_ufs.data[4] << 24) |
++	    ((uint32_t)wuji_ufs.data[5] << 16) |
++	    ((uint32_t)wuji_ufs.data[6] << 8) | (uint32_t)wuji_ufs.data[7];
++	if (last_lba == 0xffffffffU || block_size != WUJI_UFS_BLOCK) {
++		return ENXIO;
++	}
++
++	wuji_ufs_lun4_blocks = (uint64_t)last_lba + 1ULL;
++	wuji_ufs_lun4_block_bytes = block_size;
++	wuji_ufs_lun4_ready = TRUE;
++	return 0;
++}
++
++int
++wuji_ufs_lun4_capacity(uint64_t *blocks_out, uint32_t *block_bytes_out)
++{
++	int error;
++
++	lck_mtx_lock(&wuji_ufs_cmd_lock);
++	error = wuji_ufs_lun4_probe_locked();
++	if (error == 0) {
++		if (blocks_out != NULL) {
++			*blocks_out = wuji_ufs_lun4_blocks;
++		}
++		if (block_bytes_out != NULL) {
++			*block_bytes_out = wuji_ufs_lun4_block_bytes;
++		}
++	}
++	lck_mtx_unlock(&wuji_ufs_cmd_lock);
++	return error;
++}
++
++int
++wuji_ufs_lun4_read(uint64_t lba, uint32_t count, void *dst)
++{
++	uint8_t *out = (uint8_t *)dst;
++	uint64_t lun4_blocks;
++	uint32_t max_run;
++	int error;
++
++	if (count == 0) {
++		return 0;
++	}
++	if (dst == NULL) {
++		return EINVAL;
++	}
++
++	lck_mtx_lock(&wuji_ufs_cmd_lock);
++	error = wuji_ufs_lun4_probe_locked();
++	lun4_blocks = wuji_ufs_lun4_blocks;
++	max_run = wuji_ufs.dma_blocks;
++	lck_mtx_unlock(&wuji_ufs_cmd_lock);
++	if (error != 0) {
++		return error;
++	}
++
++	if (max_run == 0 || max_run > (uint32_t)(DATA_BYTES / WUJI_UFS_BLOCK)) {
++		max_run = (uint32_t)(DATA_BYTES / WUJI_UFS_BLOCK);
++	}
++	if (lba > ~0ULL - (uint64_t)count || lba + (uint64_t)count > lun4_blocks ||
++	    (lba + (uint64_t)count - 1ULL) > 0xffffffffULL) {
++		return EIO;
++	}
++
++	while (count > 0) {
++		uint8_t cdb[10];
++		uint32_t ocs = 0;
++		uint32_t run = count < max_run ? count : max_run;
++		uint32_t length = run * (uint32_t)WUJI_UFS_BLOCK;
++
++		cdb[0] = 0x28; /* READ(10) - strictly read-only */
++		cdb[1] = 0;
++		cdb[2] = (uint8_t)(lba >> 24);
++		cdb[3] = (uint8_t)(lba >> 16);
++		cdb[4] = (uint8_t)(lba >> 8);
++		cdb[5] = (uint8_t)lba;
++		cdb[6] = 0;
++		cdb[7] = (uint8_t)(run >> 8);
++		cdb[8] = (uint8_t)run;
++		cdb[9] = 0;
++
++		lck_mtx_lock(&wuji_ufs_cmd_lock);
++		error = ufs_command_unlocked(WUJI_UFS_LUN4, cdb, sizeof(cdb), length, FALSE, &ocs);
++		if (error == 0) {
++			memcpy(out, wuji_ufs.data, length);
++		}
++		lck_mtx_unlock(&wuji_ufs_cmd_lock);
++		if (error != 0) {
++			return error;
++		}
++		out += length;
++		lba += run;
++		count -= run;
++	}
++	return 0;
++}

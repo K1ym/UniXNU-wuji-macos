@@ -1,0 +1,6 @@
+# SM8850 (canoe) XNU 12377 SoC patches in application order.
+# Note: 0004-sm8850-mpidr-aff2-cpu-number.patch is superseded by upstream
+# arm64-aff2-mpidr-and-16cpus.patch in profiles/arch/arm64e/patches/xnu/series.
+native-smp-secondary.patch
+0003-gunyah-virtual-timer-only.patch
+sheng-platform-power.patch

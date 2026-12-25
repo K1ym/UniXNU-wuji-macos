@@ -1,0 +1,216 @@
+schema_version = 2
+
+[board]
+name = "wuji"
+soc = "SM8850"
+soc_source = "sm8850"
+os_profile = "macos-27.3-26C5035r"
+# Live device: ro.product.device=TB324ZC, ro.board.platform=canoe, soc_id 660 (0x294) rev 2.0,
+# androidboot.hwboardid=SM8850P_12+256_01, Adreno 840v2 (0x44050A01, 18 MiB GMEM, UBWC 6.0),
+# RM693A0 1600x2560 120 Hz, 12 GiB LPDDR5X, 256 GB UFS.
+description = "Lenovo Legion Y700 Gen 5 Wuji (TB324ZC, qcom,canoe, SM8850, 12 GiB) — macOS 27.3"
+kit = "wuji"
+
+[arch]
+# Default Hybrid 16 KiB CPU + 4 KiB GPU (matches UniXNU-sheng macOS 27.3 mainline).
+# 4 KiB CPU stays available as a bisect fallback via configs/wuji_macos_4k_defconfig.
+page_size = 16384
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "VerifiedRoot",
+  "QcomGeniSpi",
+  "QcaBluetooth",
+  "ArmSmmu4K",
+  "AdrenoPM4",
+]
+
+[kernel]
+defconfig = "wuji_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "os:configs/macos.config"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu-12377/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "component:SoftwareAES",
+  "component:AppleKeyStoreState",
+]
+
+[device_tree]
+source = "device:dts/wuji.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+config = "wuji"
+dsc = "Platforms/Lenovo/wujiPkg/wuji.dsc"
+fd = "Build/wujiPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Lenovo",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/Lenovo",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+DEVICE_MODEL = "wuji"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "wuji-macos27"
+
+[userdata]
+# GPT of LUN 0 (TB324ZC): /dev/block/sda14 (212.59 GiB).
+# NEVER erase/format Android userdata! macOS reuses the existing 48 GiB F2FS-pinned
+# container extents (scripts/wuji_ufs_extents.h) previously used for iPadOS 27.
+first_lba = 5661992
+last_lba = 61390842
+lba_bytes = 4096
+
+[bootimg]
+dtb_node = [
+  { path = "/reserved-memory/splash_region", props = [
+    { name = "label", type = "s", value = "cont_splash_region" },
+    { name = "reg", type = "x", value = ["0x0", "0xfc800000", "0x0", "0x2b00000"] },
+  ] },
+]
+
+[bootimg.image]
+kernel_compression = "none"
+ramdisk_compression = "uefi-chunks"
+ramdisk_max_bytes = 199229440
+
+[payload]
+volume = "WUJI"
+size_mib = 256
+loader = "firmware"
+title = "UniXNU macOS"
+timeout = 2
+tools = true
+# NOTE: No data-reset=1 and no --init-data anywhere by default (protects Android userdata).
+kernel_args = [
+  "vc-text=1", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
+  "reclaim-bs=1", "dk=0", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
+  "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0",
+  "timebase-hz=24000000", "timebase-user=1", "acm_fastsim=1",
+  "rd=wujiufs0", "wuji_ufs_dma=1", "data-persist=2", "no-lc=1", "apfs-boot-shim=1",
+  "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=1",
+  "dpu-scanout=2", "dpu-vsync-irq=1", "vsync=120", "vsync-fixed=1",
+  "ca-triple-buffer=1", "fb-gpu=1", "fb-bgra=1", "fb-half=2",
+  "gpu-addon=1", "wuji-gpu-auto=1", "pagani-gpu-speedbin=1", "pagani-gpu-acd=1",
+  "pagani-gpu-dcvs-min=222", "pagani-gpu-ddr-floor=3", "ci-mps=0",
+  "wuji-psci-idle=1", "backlight=1", "battery=1", "wuji-haptics=1", "wuji-rot=1",
+  "vm_compression_limit=262144", "usb=1", "wuji-diag-port=6278",
+]
+
+# Signed-text fixups for macOS 27.3 (26C5035r), matching UniXNU-sheng:
+# 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format -> keep 8-bit BGRA under vmm-present
+# 2. QuartzCore IOMFBDisplay::clone_update -> clear virtualized bit for AirPlay Metal cloning
+# 3. appstoreagent MacLaunchServicesCatalog -> scan /System/Volumes/Data
+# 4. AppPredictionClient supportsAppWithRecord: -> resolve firmlinked apps
+text_fixups = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a",
+  "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
+  "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
+]
+
+[payload.runtime]
+target = "macos27"
+build = "26C5035r"
+gpu_addon = true
+gpu_backend = "native"
+boot_shims = true
+skip_setup = true
+audio_tool = "scripts/build-wuji-audio-hal.py"
+audio_target = "arm64e-apple-macos27.0"
+wifi_tool = "scripts/build-wuji-wifi-userspace.py"
+wifi_target = "macos27"
+wifi_bin_prefix = "bin"
+bluetooth_tool = "scripts/build-wuji-bluetooth-userspace.py"
+bluetooth_target = "macos27"
+
+[payload.adt]
+# Mac17,11 (K114cAP / T6050) matching profiles/os/macos-27.3-26C5035r.
+chip_id = "6050"
+# Full ~12 GiB RAM layout (10.5-11.2 GiB usable in XNU):
+# 1. DarwinBoot dynamically expands the high-bank window across the full 10 GiB high DDR bank
+#    (0x880000000..0xB00000000) when owned_memory_excluded_ranges is set (floor: 6 GiB).
+owned_memory_size = "0x180000000"
+owned_memory_excluded_ranges = 64
+loader_inputs = true
+# 2. window-outside-memory-adoption.patch (+ PR #388 cache_sync_page fix) adopts free low-4 GiB
+#    DDR ranges (plus BootServices memory via reclaim-bs=1), while keeping fixed SM8850 DMA arenas
+#    strictly reserved outside XNU's VM allocator:
+#      0xB0000000..0xB8000000 (128 MiB): WCN7860 Wi-Fi Normal-NC DMA arena (DXE_Heap overlaps!)
+#      0xD0000000..0xD0070000 (448 KiB): AudioReach ADSP period/RPC DMA reserve
+owned_memory_outside_ranges = 64
+owned_memory_outside_reserved = ["0xb0000000:0x8000000", "0xd0000000:0x70000"]
+# Never commit a real ECID/unique_chip_id to a public repo; inject via env UNIXNU_UNIQUE_CHIP_ID.
+unique_chip_id = "required"
+
+[adt.root.string]
+serial-number = "DLXWUJI00001"
+
+[adt.defaults.u32]
+sleep-disabled = 1
+# Report a virtual platform so AMFI does not wait for ApplePMGRNub.
+vmm-present = 1
+# Scale vnodes for 12 GiB RAM without clipping to CONFIG_VNODES=1024.
+"kern.maxvnodes" = 65536
+
+[adt.chosen.u32]
+display-scale = 2
+# SM8850 has no Apple CTRR: kernel text remains hardware-writable.
+kernel-ctrr-to-be-enabled = 0
+
+[adt.product.string]
+product-soc-name = "Snapdragon 8 Elite Gen 5"
+artwork-display-gamut = "sRGB"
+
+[adt.product.u32]
+thin-bezel = 1
+
+[adt.buttons.string]
+compatible = "buttons"
+device_type = "buttons"
+
+[adt.buttons.strings]
+button-names = ["hold", "voldown", "volup"]
+
+[adt.buttons.u32]
+home-button-type = 2
+
+[package]
+unixnu = "../UniXNU-main"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "wuji_macos_defconfig"

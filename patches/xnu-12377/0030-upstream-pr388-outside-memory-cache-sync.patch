@@ -1,0 +1,20 @@
+Subject: Synchronize adopted outside-window pages by address (UniXNU PR #388)
+
+window-outside-memory-adoption.patch makes pages outside the boot window VM pages
+and maps them in the physical aperture (ptov_table), but cache_sync_page() still
+tested only isphysmem(paddr), falling back to single-CPU set/way D-cache flush.
+Pages accepted by pmap_valid_page(pp) have an aperture address and take the
+by-address path across all 8 SMP cores.
+
+diff --git a/osfmk/arm/caches.c b/osfmk/arm/caches.c
+--- a/osfmk/arm/caches.c
++++ b/osfmk/arm/caches.c
+@@ -314,7 +314,7 @@
+ {
+ 	pmap_paddr_t    paddr = ptoa(pp);
+ 
+-	if (isphysmem(paddr)) {
++	if (isphysmem(paddr) || pmap_valid_page(pp)) {
+ 		vm_offset_t     vaddr = phystokv(paddr);
+ 		InvalidatePoU_IcacheRegion(vaddr, PAGE_SIZE);
+ 	} else {

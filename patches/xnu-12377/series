@@ -1,0 +1,22 @@
+# Lenovo Legion Y700 Gen 5 (Wuji / TB324ZC, SM8850) macOS 27.3 (26C5035r, arm64e) XNU 12377 patches.
+# Hybrid 16 KiB CPU + 4 KiB GPU, full ~12 GiB RAM (DarwinBoot dynamic high bank + outside adoption).
+# Dropped vs ipados27 branch (superseded or iPadOS-only):
+#   0003-owner-root-inert-globals (superseded by offline-owner-root-binding-audit.patch)
+#   0010-wuji-vc-text-console     (superseded by macos-verbose-text-console.patch)
+#   0012-ipados27-arm64e-4k-runtime, 0013-ipados27-appsync, 0014-ipados27-daily-quiet,
+#   0015-wuji-launch-policy, 0017-wuji-migration-rerun, 0024-wuji-v32-union-root-fsid,
+#   0026-wuji-webkit-mig-trace, 0027-wuji-ipados-vm-swap-postmount, 0028-wuji-bootstrap-8g-and-vmm-hide.
+0001-arm64-platform-sleep-hook.patch
+0006-unixnu-kernel-stack-shift.patch
+0007-darwin26-posix-spawnattr.patch
+0008-sm8850-amp-edge-scheduler.patch
+0009-wuji-ufs-driver.patch
+0011-wuji-adreno-grant-all.patch
+0016-wuji-sm8850-dma-nc.patch
+0017-wuji-ufs-lun4-ro.patch
+0020-wuji-compositor-prime.patch
+0021-wuji-cpu-idle-mach.patch
+0023-wuji-r40-sched-edge-ipi-fix.patch
+0025-wuji-psci-idle.patch
+0030-upstream-pr388-outside-memory-cache-sync.patch
+0031-upstream-pr387-gpubundle-auth-open.patch

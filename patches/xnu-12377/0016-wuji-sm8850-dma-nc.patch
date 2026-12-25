@@ -1,0 +1,37 @@
+Subject: Map SM8850 low-DDR DMA carveouts as Normal Non-Cacheable (xnu-12377)
+
+Maps cmd-db/SMEM (0x81c60000..0x81f00000), ADSP DTB+image (0xa1380000..0xa5a00000),
+WCN7860 Wi-Fi DMA (0xb0000000..0xb8000000), and AudioReach DMA (0xd0000000..0xd0100000)
+as CACHE_ATTRINDX_WRITECOMB (Normal-NC) in both pmap_map_bd_with_options() and wimg_to_pte().
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1986,7 +1986,12 @@
+ 
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
+-		if (is_dram_addr(start)) {
++		/* SM8850 low-DDR carveouts outside gDramBase (cmd-db/SMEM, ADSP, Wi-Fi DMA, AudioReach DMA) are Normal-NC, not Device. */
++		if (is_dram_addr(start) ||
++		    (start >= 0x81c60000ULL && end <= 0x81f00000ULL) ||
++		    (start >= 0xa1380000ULL && end <= 0xa5a00000ULL) ||
++		    (start >= 0xb0000000ULL && end <= 0xb8000000ULL) ||
++		    (start >= 0xd0000000ULL && end <= 0xd0100000ULL)) {
+ 			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -6075,7 +6080,12 @@
+ 		// AP, while preserving the security benefits of using device
+ 		// mapping against side-channel attacks. On pre-H14 platforms,
+ 		// the accesses will still be strongly ordered.
+-		if (is_dram_addr(pa)) {
++		/* SM8850 low-DDR carveouts outside gDramBase (cmd-db/SMEM, ADSP, Wi-Fi DMA, AudioReach DMA) are Normal-NC, not Device. */
++		if (is_dram_addr(pa) || pa_valid(pa) ||
++		    (pa >= 0x81c60000ULL && pa < 0x81f00000ULL) ||
++		    (pa >= 0xa1380000ULL && pa < 0xa5a00000ULL) ||
++		    (pa >= 0xb0000000ULL && pa < 0xb8000000ULL) ||
++		    (pa >= 0xd0000000ULL && pa < 0xd0100000ULL)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		} else {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DISABLE);

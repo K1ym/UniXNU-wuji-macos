@@ -1,0 +1,111 @@
+name: Build macOS 27.3 (Wuji SM8850)
+
+# Manual single-job build on free macos-26 runners (stagger triggers; never run parallel jobs).
+# Proprietary Apple binaries / kernel.macho / GPU bundles MUST only go to PRIVATE K1ym/UniXNU-wuji-artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: "Defconfig in configs/"
+        default: "wuji_macos_defconfig"
+        type: choice
+        options:
+          - wuji_macos_defconfig
+          - wuji_macos_4k_defconfig
+      xcode:
+        description: "Xcode version on macos-26 (/Applications/Xcode_<version>.app)"
+        default: "26.6"
+        type: string
+      unixnu_rev:
+        description: "UniXNU/UniXNU commit or branch"
+        default: "4a9aab7"
+        type: string
+      ipsw_url:
+        description: "macOS 27.3 (26C5035r) Restore IPSW URL"
+        default: "https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
+        type: string
+      publish_tag:
+        description: "Optional tag to upload kernel.macho to PRIVATE K1ym/UniXNU-wuji-artifacts (empty = logs only)"
+        default: ""
+        type: string
+
+concurrency:
+  group: wuji-macos27-build
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-kernel:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      UNIXNU_IPSW: ${{ inputs.ipsw_url }}
+      UNIXNU_OS_PROFILE: macos-27.3-26C5035r
+      # PR #405: compact __FILE__ paths in __TEXT,__cstring to avoid __PRELINK_TEXT overflow.
+      XNU_EXTRA_CFLAGS: "-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -fmacro-prefix-map=${{ github.workspace }}/UniXNU/.cache/xnu-work=xnu -fmacro-prefix-map=${{ github.workspace }}/UniXNU=."
+    steps:
+      - name: Select Xcode
+        run: |
+          XCODE_APP="/Applications/Xcode_${{ inputs.xcode }}.app"
+          if [ -d "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+
+      - name: Checkout UniXNU-wuji-macos
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Checkout UniXNU upstream
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_rev }}
+          path: UniXNU
+
+      - name: Configure and inspect status
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig "${{ inputs.defconfig }}" -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+          ./unixnu fetch -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+          ./unixnu status --json -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" | tee ../status-macos27.json
+
+      - name: Build macOS 27.3 XNU kernel
+        working-directory: UniXNU
+        run: |
+          ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+
+      - name: Upload sanitized build logs (no binaries)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wuji-macos27-logs-${{ github.run_id }}
+          if-no-files-found: ignore
+          path: |
+            status-macos27.json
+            UniXNU/out/wuji/macos-27.3-26C5035r/*/logs/*.log
+
+      - name: Publish kernel to PRIVATE K1ym/UniXNU-wuji-artifacts Release
+        if: inputs.publish_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.ARTIFACTS_TOKEN }}
+        run: |
+          set -euo pipefail
+          vis=$(gh api repos/K1ym/UniXNU-wuji-artifacts --jq .private)
+          [ "$vis" = "true" ] || { echo "::error::Target artifacts repo is NOT private!"; exit 1; }
+          TAG="${{ inputs.publish_tag }}"
+          dev_sha=$(git -C "$UNIXNU_DEVICE" rev-parse --short HEAD)
+          kpath=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "kernel.macho" | head -n 1)
+          [ -f "$kpath" ] || { echo "::error::kernel.macho not found"; exit 1; }
+          zipname="wuji-macos27-kernel-${TAG}.tar.zst"
+          tar --zstd -cf "$RUNNER_TEMP/$zipname" -C "$(dirname "$kpath")" "$(basename "$kpath")"
+          notes="macOS 27.3 kernel build ${TAG} (K1ym/UniXNU-wuji-macos ${dev_sha}, UniXNU ${{ inputs.unixnu_rev }}, ${{ inputs.defconfig }})."
+          if gh release view "$TAG" --repo K1ym/UniXNU-wuji-artifacts >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP/$zipname" --repo K1ym/UniXNU-wuji-artifacts --clobber
+          else
+            gh release create "$TAG" "$RUNNER_TEMP/$zipname" --repo K1ym/UniXNU-wuji-artifacts --title "$TAG" --notes "$notes"
+          fi
