@@ -768,6 +768,44 @@ extern "C" {
     void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
     /* Override NativeLegacyDisplay.cpp weak refresh rate (Y700 RM693A0 120 Hz) to eliminate N_WEAK_DEF. */
     unsigned native_legacy_refresh_hz(void) { return 120U; }
+
+    /* Upstream ArmCpu@13a27d44 optional idle/standby hooks. */
+    volatile uint32_t native_external_display_active = 0U;
+    volatile uint32_t sheng_system_sleeping = 0U;
+    bool sheng_sched_has_active_gpu_render(void) { return false; }
+
+    /* Upstream GopFramebuffer@c24022f0 optional UBWC / IOSurface plane / backlight / vblank / standby hooks. */
+    bool native_dpu_ubwc_ready(void) { return false; }
+    bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, bool cur_active) { return !cur_active; }
+    uint64_t native_legacy_surface_plane_offset(OSObject *, uint32_t) { return 0; }
+    uint64_t native_legacy_surface_plane_stride(OSObject *, uint32_t) { return 0; }
+    uint64_t native_legacy_surface_plane_width(OSObject *, uint32_t) { return 0; }
+    uint64_t native_legacy_surface_plane_height(OSObject *, uint32_t) { return 0; }
+    uint64_t native_legacy_surface_plane_element(OSObject *, uint32_t) { return 0; }
+    uint64_t native_legacy_surface_plane_size(OSObject *, uint32_t) { return 0; }
+    OSObject *native_legacy_surface_copy_value(OSObject *, const char *, uint32_t *) { return nullptr; }
+    IOReturn qcom_dsi_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
+    IOReturn qcom_dsi_backlight_set_nits(int32_t) { return kIOReturnUnsupported; }
+    IOReturn sheng_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
+    void sheng_display_standby_notify(bool) {}
+    void sheng_display_standby_wait_awake(void) {}
+    int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
+    void sheng_dpu_vblank_arm(bool) {}
+    uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
+    void sheng_gpu_note_display_wait(void) {}
+
+    /* Upstream RamBlock@847e7207 multi-run UFS readv adapter (must actually read each run via native_ufs_store_read!). */
+    struct NativeUfsStoreRun { uint64_t rel; uint32_t blocks; void *dst; };
+    int native_ufs_store_read(uint64_t, uint32_t, void *);
+    int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
+        if (!runs && count != 0U) return 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
 }
 ''')
 compile_cpp(support_src, OUT / 'LegacyDisplaySupport27.o')
