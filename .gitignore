@@ -13,3 +13,4 @@ tools/pinfile
 tests/test_wuji_*
 !tests/test_wuji_*.c
 !tests/test_wuji_*.cpp
+/build-local/
