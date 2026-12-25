@@ -19,5 +19,7 @@ CONFIG_XNU_ARMVIRT_PLATFORM=n
 # Display / GPU / storage stack
 CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
-CONFIG_XNU_NATIVE_ADRENO=y
-CONFIG_XNU_NATIVE_RAM_BLOCK=y
+# Adreno 840v2, NativeRamBlock, and SoftwareAES are embedded into libNativeLegacyDisplay.late.a
+# by scripts/build-gop-legacy-display-27.py (not standalone libAdreno740.a / libRamBlock.a).
+# CONFIG_XNU_NATIVE_ADRENO is not set
+# CONFIG_XNU_NATIVE_RAM_BLOCK is not set
