@@ -806,6 +806,22 @@ extern "C" {
         }
         return 1;
     }
+
+    /* Upstream ArmCpu@13a27d44 optional PSCI idle hook pointers (Wuji uses 0025-wuji-psci-idle.patch directly). */
+    void *arm64_platform_idle_enter_hook = nullptr;
+    void *arm64_platform_idle_resume_hook = nullptr;
+
+    /* Upstream AppleKeyStoreState@f08daaac optional hooks (-1 preserves built-in XNU_TARGET_OS_OSX macOS defaults). */
+    int native_aks_per_user_not_found(void) { return -1; }
+    int native_aks_soft_screen_lock(void) { return -1; }
+    void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {}
+
+    /* Upstream GopFramebuffer@c24022f0 optional dual-ring fence / UBWC companion / scanout slot hooks. */
+    bool native_adreno_both_rings_fences(uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
+    void native_adreno_scanout_released(void) {}
+    void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
+    bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **, uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
+    bool native_dpu_query_ubwc_surface(uint64_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *) { return false; }
 }
 ''')
 compile_cpp(support_src, OUT / 'LegacyDisplaySupport27.o')
