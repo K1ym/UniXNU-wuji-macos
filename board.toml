@@ -56,6 +56,7 @@ archives = [
 
 [kernel.embedded_components]
 SoftwareAES = "build-gop-legacy-display-27.py"
+RamBlock = "build-gop-legacy-display-27.py"
 
 [device_tree]
 source = "device:dts/wuji.dts"

@@ -48,6 +48,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
       UNIXNU_DEVICE: ${{ github.workspace }}/device
       UNIXNU_IPSW: ${{ inputs.ipsw_url }}
       UNIXNU_OS_PROFILE: macos-27.3-26C5035r
@@ -61,6 +62,41 @@ jobs:
             sudo xcode-select -s "$XCODE_APP"
           fi
           xcodebuild -version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison zstd openssl@3
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          if [[ "${{ inputs.steps }}" == *userdata* || "${{ inputs.steps }}" == *payload* ]]; then
+            brew install blacktop/tap/ipsw
+          fi
+
+      - name: Report runner toolchain
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          [ -d "$DEVELOPER_DIR" ] || { echo "::error::Xcode not found at $DEVELOPER_DIR"; exit 1; }
+          xcodebuild -version
+          clang --version | head -n 1
+          "$(brew --prefix llvm)/bin/clang" --version | head -n 1
+          python3 --version
+          missing=0
+          for tool in git make clang cmake ninja pkg-config bison unifdef ld.lld mformat mcopy dtc zstd xcodebuild; do
+            path=$(command -v "$tool" || true)
+            printf '%-10s %s\n' "$tool" "${path:-MISSING}"
+            [ -n "$path" ] || missing=1
+          done
+          df -h "$GITHUB_WORKSPACE"
+          exit "$missing"
 
       - name: Checkout UniXNU-wuji-macos
         uses: actions/checkout@v4
@@ -111,6 +147,8 @@ jobs:
 
       - name: Configure and inspect status
         working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./unixnu defconfig "${{ inputs.defconfig }}" -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
           ./unixnu fetch -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
@@ -118,6 +156,8 @@ jobs:
 
       - name: Build macOS 27.3 XNU kernel
         working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
 
