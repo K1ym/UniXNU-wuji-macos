@@ -14,13 +14,6 @@ extern "C" void native_ram_block_static_init(void) __asm__("__GLOBAL__sub_I_Nati
 extern "C" void wuji_ufs_block_static_init(void) __asm__("__GLOBAL__sub_I_wuji_ufs_block.cpp");
 extern "C" int  wuji_ufs_block_create_devices(void);
 
-/* Strong definition so ld64 never emits a chained-fixups weak import. */
-extern "C" bool
-ml_static_mfree_prepare(vm_offset_t addr __unused, vm_size_t bytes __unused)
-{
-	return false;
-}
-
 extern "C" const OSMetaClass *
 native_source_storage_parent(void)
 {
