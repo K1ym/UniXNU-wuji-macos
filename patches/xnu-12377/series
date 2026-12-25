@@ -1,11 +1,8 @@
 # Lenovo Legion Y700 Gen 5 (Wuji / TB324ZC, SM8850) macOS 27.3 (26C5035r, arm64e) XNU 12377 patches.
-# Hybrid 16 KiB CPU + 4 KiB GPU, full ~12 GiB RAM (DarwinBoot dynamic high bank + outside adoption).
-# Dropped vs ipados27 branch (superseded or iPadOS-only):
-#   0003-owner-root-inert-globals (superseded by offline-owner-root-binding-audit.patch)
-#   0010-wuji-vc-text-console     (superseded by macos-verbose-text-console.patch)
-#   0012-ipados27-arm64e-4k-runtime, 0013-ipados27-appsync, 0014-ipados27-daily-quiet,
-#   0015-wuji-launch-policy, 0017-wuji-migration-rerun, 0024-wuji-v32-union-root-fsid,
-#   0026-wuji-webkit-mig-trace, 0027-wuji-ipados-vm-swap-postmount, 0028-wuji-bootstrap-8g-and-vmm-hide.
+# Native 4 KiB CPU + 4 KiB GPU (SM8850/SM8850P Oryon V3 is 4 KiB-only silicon; TGran16 = 0).
+# Full ~12 GiB RAM: upstream BOOTSTRAP_TABLE_SIZE=34 (PR #376 already in UniXNU 4a9aab7) +
+# 0032 (47-bit TTBR0 user / 39-bit TTBR1 kernel) + DarwinBoot dynamic high bank +
+# window-outside-memory-adoption + 0030 (PR #388 by-address cache sync).
 0001-arm64-platform-sleep-hook.patch
 0006-unixnu-kernel-stack-shift.patch
 0007-darwin26-posix-spawnattr.patch
@@ -20,3 +17,7 @@
 0025-wuji-psci-idle.patch
 0030-upstream-pr388-outside-memory-cache-sync.patch
 0031-upstream-pr387-gpubundle-auth-open.patch
+0032-sm8850-4k-39bit-va.patch
+0034-iceland-block-descriptor-pac.patch
+0035-iceland-arm64e-ptmf-workloop.patch
+0036-iceland-darwin26-lockdown-sysctl.patch

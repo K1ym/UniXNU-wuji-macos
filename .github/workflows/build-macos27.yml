@@ -11,7 +11,10 @@ on:
         type: choice
         options:
           - wuji_macos_defconfig
-          - wuji_macos_4k_defconfig
+      steps:
+        description: "Build stages (comma-separated: kernel, or kernel,userdata,payload)"
+        default: "kernel"
+        type: string
       xcode:
         description: "Xcode version on macos-26 (/Applications/Xcode_<version>.app)"
         default: "26.6"
@@ -39,7 +42,7 @@ permissions:
 jobs:
   build-kernel:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
       UNIXNU_IPSW: ${{ inputs.ipsw_url }}
@@ -67,6 +70,23 @@ jobs:
           ref: ${{ inputs.unixnu_rev }}
           path: UniXNU
 
+      - name: Stage GPU firmware from private artifacts repo (optional)
+        env:
+          GH_TOKEN: ${{ secrets.ARTIFACTS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "ARTIFACTS_TOKEN unset; compiling with stub GPU firmware defaults for CI verification."
+            exit 0
+          fi
+          vis=$(gh api repos/K1ym/UniXNU-wuji-artifacts --jq .private)
+          [ "$vis" = "true" ] || { echo "::error::Target artifacts repo is NOT private!"; exit 1; }
+          mkdir -p "$UNIXNU_DEVICE/.cache/firmware/wuji-gpu"
+          for f in gen80200_gmu.bin gen80200_sqe.fw gen80200_aqe.fw gen80200_zap.mbn; do
+            gh api "repos/K1ym/UniXNU-wuji-artifacts/contents/gpu-fw/$f" -H "Accept: application/vnd.github.raw" > "$UNIXNU_DEVICE/.cache/firmware/wuji-gpu/$f"
+          done
+          ls -lh "$UNIXNU_DEVICE/.cache/firmware/wuji-gpu"
+
       - name: Configure and inspect status
         working-directory: UniXNU
         run: |
@@ -78,6 +98,23 @@ jobs:
         working-directory: UniXNU
         run: |
           ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+
+      - name: Build userdata
+        if: contains(inputs.steps, 'userdata')
+        working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./unixnu build userdata -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+
+      - name: Build payload
+        if: contains(inputs.steps, 'payload')
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./unixnu build payload -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" --skip-setup
 
       - name: Upload sanitized build logs (no binaries)
         if: always()

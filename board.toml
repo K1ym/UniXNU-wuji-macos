@@ -12,9 +12,8 @@ description = "Lenovo Legion Y700 Gen 5 Wuji (TB324ZC, qcom,canoe, SM8850, 12 Gi
 kit = "wuji"
 
 [arch]
-# Default Hybrid 16 KiB CPU + 4 KiB GPU (matches UniXNU-sheng macOS 27.3 mainline).
-# 4 KiB CPU stays available as a bisect fallback via configs/wuji_macos_4k_defconfig.
-page_size = 16384
+# SM8850/SM8850P (Oryon V3) is 4 KiB-only hardware (TGran16 = 0; verified on OPD2513 iceland).
+page_size = 4096
 
 [components]
 include = [
@@ -25,10 +24,12 @@ include = [
   "DarwinBoot",
   "GopFramebuffer",
   "AppleKeyStoreState",
+  "RamBlock",
   "VerifiedRoot",
   "QcomGeniSpi",
   "QcaBluetooth",
   "ArmSmmu4K",
+  "AdrenoFirmware",
   "AdrenoPM4",
 ]
 
@@ -41,15 +42,20 @@ patch_series = [
   "os:patches/xnu/series",
   "device:patches/xnu-12377/series",
 ]
+# SoftwareAES is embedded inside build-gop-legacy-display-27.py against the 26C5035r fixture
+# (matching UniXNU-sheng) so we do not emit duplicate symbols.
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "build-libpthread-kernel.py",
-  "component:SoftwareAES",
   "component:AppleKeyStoreState",
+  "build-gop-legacy-display-27.py",
 ]
+
+[kernel.embedded_components]
+SoftwareAES = "build-gop-legacy-display-27.py"
 
 [device_tree]
 source = "device:dts/wuji.dts"
@@ -118,7 +124,8 @@ tools = true
 # NOTE: No data-reset=1 and no --init-data anywhere by default (protects Android userdata).
 kernel_args = [
   "vc-text=1", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
-  "reclaim-bs=1", "dk=0", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
+  "reclaim-bs=1", "cs-lazy=1", "boot-payload-release=1",
+  "dk=0", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
   "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0",
   "timebase-hz=24000000", "timebase-user=1", "acm_fastsim=1",
   "rd=wujiufs0", "wuji_ufs_dma=1", "data-persist=2", "no-lc=1", "apfs-boot-shim=1",
@@ -127,8 +134,8 @@ kernel_args = [
   "ca-triple-buffer=1", "fb-gpu=1", "fb-bgra=1", "fb-half=2",
   "gpu-addon=1", "wuji-gpu-auto=1", "pagani-gpu-speedbin=1", "pagani-gpu-acd=1",
   "pagani-gpu-dcvs-min=222", "pagani-gpu-ddr-floor=3", "ci-mps=0",
-  "wuji-psci-idle=1", "backlight=1", "battery=1", "wuji-haptics=1", "wuji-rot=1",
-  "vm_compression_limit=262144", "usb=1", "wuji-diag-port=6278",
+  "wuji-psci-idle=1", "backlight=1", "battery=1", "wuji-haptics=1",
+  "vm_compression_limit=1048576", "usb=1", "wuji-diag-port=6278",
 ]
 
 # Signed-text fixups for macOS 27.3 (26C5035r), matching UniXNU-sheng:
@@ -161,16 +168,15 @@ bluetooth_target = "macos27"
 [payload.adt]
 # Mac17,11 (K114cAP / T6050) matching profiles/os/macos-27.3-26C5035r.
 chip_id = "6050"
-# Full ~12 GiB RAM layout (10.5-11.2 GiB usable in XNU):
-# 1. DarwinBoot dynamically expands the high-bank window across the full 10 GiB high DDR bank
-#    (0x880000000..0xB00000000) when owned_memory_excluded_ranges is set (floor: 6 GiB).
+# Full ~12 GiB RAM layout on native 4 KiB pages (10.5-11.2 GiB usable in XNU):
+# 1. Upstream BOOTSTRAP_TABLE_SIZE=34 (PR #376) + 0032-sm8850-4k-39bit-va.patch (T0SZ_USER=17)
+#    + DarwinBoot DarwinDynamicHighWindowSize span the full 10 GiB high DDR bank (0x880000000..0xB00000000).
 owned_memory_size = "0x180000000"
 owned_memory_excluded_ranges = 64
 loader_inputs = true
-# 2. window-outside-memory-adoption.patch (+ PR #388 cache_sync_page fix) adopts free low-4 GiB
-#    DDR ranges (plus BootServices memory via reclaim-bs=1), while keeping fixed SM8850 DMA arenas
-#    strictly reserved outside XNU's VM allocator:
-#      0xB0000000..0xB8000000 (128 MiB): WCN7860 Wi-Fi Normal-NC DMA arena (DXE_Heap overlaps!)
+# 2. window-outside-memory-adoption.patch (+ 0030 PR #388 by-address cache sync) adopts free
+#    low-4 GiB DDR (+ BootServices via reclaim-bs=1), keeping SM8850 fixed DMA arenas reserved:
+#      0xB0000000..0xB8000000 (128 MiB): WCN7860 Wi-Fi Normal-NC DMA arena (overlaps DXE_Heap!)
 #      0xD0000000..0xD0070000 (448 KiB): AudioReach ADSP period/RPC DMA reserve
 owned_memory_outside_ranges = 64
 owned_memory_outside_reserved = ["0xb0000000:0x8000000", "0xd0000000:0x70000"]

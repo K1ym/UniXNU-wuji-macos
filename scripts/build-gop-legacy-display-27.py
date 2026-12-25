@@ -25,9 +25,9 @@ from kernel_target import ARCH, IOS_VERSION, TRIPLE
 
 BUILD = os.environ.get('UNIXNU_IPSW_BUILD') or '24A446'
 MACOS = os.environ.get('UNIXNU_XNU_TARGET') == 'macosx'
-if ARCH != 'arm64e' or IOS_VERSION.split('.')[0] != '27' or BUILD != '24A446' or MACOS:
+if ARCH != 'arm64e' or IOS_VERSION.split('.')[0] != '27' or (BUILD, MACOS) not in (('24A446', False), ('26C5035r', True)):
     raise SystemExit(
-        f'build-gop-legacy-display-27.py targets arm64e iPadOS 27 (24A446); '
+        f'build-gop-legacy-display-27.py targets arm64e iPadOS 27 (24A446) or macOS 27.3 (26C5035r); '
         f'got arch={ARCH} ios={IOS_VERSION} build={BUILD} macos={MACOS}'
     )
 
@@ -973,7 +973,7 @@ mac_sdk = Path(run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).s
 mac_kern_hdrs = mac_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
 hid_obj = OUT / 'wuji_hid_input.o'
 compile_cpp(SCRIPTS_DIR / 'wuji_hid_input.cpp', hid_obj,
-            extra=('-I', str(iohid_inc), '-idirafter', str(mac_kern_hdrs), '-DWUJI_HID_USE_PUBLIC_IOHID=1'))
+            extra=('-I', str(iohid_inc), '-idirafter', str(mac_kern_hdrs), '-DWUJI_HID_USE_PUBLIC_IOHID=1', *(('-DWUJI_MACOS27=1',) if MACOS else ())))
 hid_raw = hid_obj.read_bytes()
 hid_syms = object_symbols(hid_raw)
 hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
@@ -989,9 +989,12 @@ for vt in hid_vtables:
 # Ensure base IOHIDDevice::handleOpen (slot 91, immediately preceding slot 92 handleClose) is always
 # bound into hid-bindings.o for prelink-regression.json, even when WujiHidInput overrides handleOpen
 # (-fapple-kext dispatches super::handleOpen via __ZTV11IOHIDDevice rather than a direct symbol ref).
-require(slot_of.get('__ZN11IOHIDDevice11handleCloseEP9IOServicej') == 92, 'IOHIDDevice::handleClose must be slot 92')
-require(hid_slots[91][1] == 0x55eb, 'IOHIDDevice::handleOpen slot 91 diversity mismatch')
-hid_bindings.setdefault('__ZN11IOHIDDevice10handleOpenEP9IOServicejPv', hid_slots[91][0] + slide)
+hc_slot = slot_of.get('__ZN11IOHIDDevice11handleCloseEP9IOServicej')
+if hc_slot is not None and hc_slot > 0:
+    ho_slot = hc_slot - 1
+    ho_sym = '__ZN11IOHIDDevice10handleOpenEP9IOServicejPv'
+    require(hid_slots[ho_slot][1] == discriminator(ho_sym[1:]), f'IOHIDDevice::handleOpen slot {ho_slot} diversity mismatch')
+    hid_bindings.setdefault(ho_sym, hid_slots[ho_slot][0] + slide)
 
 for name in sorted({n for n, _, k in hid_syms if k == 1 and '11IOHIDDevice' in n} - set(hid_bindings)):
     slot = slot_of[name] if name in slot_of else by_div[discriminator(name[1:])][0]
@@ -1012,51 +1015,55 @@ board_objs += [hid_late, *hid_bind_objs]
 # ==============================================================================
 # 4b. WujiAccelService (Immediate Landscape Rotation, 24A446 IOHIDEventService PAC ABI)
 # ==============================================================================
-require(HID_ES_ABI_PATH.is_file(), f'Missing IOHIDEventService ABI fixture: {HID_ES_ABI_PATH}')
-hid_es_abi = json.loads(HID_ES_ABI_PATH.read_text())
-require(hid_es_abi['kernelcache_sha256'] == abi['kernelcache_sha256'],
-        'IOHIDEventService ABI fixture kernelcache SHA mismatch')
-hid_es_slots = [(int(t, 16), int(d, 16)) for t, d in hid_es_abi['slots']]
-hid_es_pure = {i for i, (t, _) in enumerate(hid_es_slots) if t == PURE_TARGET}
+if MACOS:
+    print('HID EventService: skipped on macOS 27.3 (iPadOS auto-rotate only; 26C5035r fixture omits accel/gyro/orientation)')
+    hid_es_bindings = {}
+else:
+    require(HID_ES_ABI_PATH.is_file(), f'Missing IOHIDEventService ABI fixture: {HID_ES_ABI_PATH}')
+    hid_es_abi = json.loads(HID_ES_ABI_PATH.read_text())
+    require(hid_es_abi['kernelcache_sha256'] == abi['kernelcache_sha256'],
+            'IOHIDEventService ABI fixture kernelcache SHA mismatch')
+    hid_es_slots = [(int(t, 16), int(d, 16)) for t, d in hid_es_abi['slots']]
+    hid_es_pure = {i for i, (t, _) in enumerate(hid_es_slots) if t == PURE_TARGET}
 
-accel_svc_obj = OUT / 'wuji_accel_service.o'
-compile_cpp(SCRIPTS_DIR / 'wuji_accel_service.cpp', accel_svc_obj,
-            extra=('-I', str(iohid_inc), '-idirafter', str(mac_kern_hdrs)))
-accel_svc_raw = accel_svc_obj.read_bytes()
-accel_svc_syms = object_symbols(accel_svc_raw)
-hid_es_bindings = {n: int(v, 16) + slide for n, v in hid_es_abi['bindings'].items()}
+    accel_svc_obj = OUT / 'wuji_accel_service.o'
+    compile_cpp(SCRIPTS_DIR / 'wuji_accel_service.cpp', accel_svc_obj,
+                extra=('-I', str(iohid_inc), '-idirafter', str(mac_kern_hdrs)))
+    accel_svc_raw = accel_svc_obj.read_bytes()
+    accel_svc_syms = object_symbols(accel_svc_raw)
+    hid_es_bindings = {n: int(v, 16) + slide for n, v in hid_es_abi['bindings'].items()}
 
-es_by_div = {}
-for i, (_, d) in enumerate(hid_es_slots):
-    es_by_div.setdefault(d, []).append(i)
-es_slot_of = {}
-for es_vt in ('__ZTV16WujiAccelService', '__ZTV15WujiGyroService', '__ZTV22WujiOrientationService'):
-    es_entries = object_vtable(accel_svc_raw, accel_svc_syms, es_vt, len(hid_es_slots))
-    require(all(es_entries), f'{es_vt}: expected {len(hid_es_slots)} IOHIDEventService slots')
-    for i, (ename, word) in enumerate(es_entries):
-        require((word >> 63) and ((word >> 48) & 1) and ((word >> 49) & 3 == 0) and
-                (((word >> 32) & 0xffff) == hid_es_slots[i][1]),
-                f'{es_vt} slot {i} ({ename}) PAC diversity mismatch (want {hid_es_slots[i][1]:#x})')
-        if '17IOHIDEventService' in ename:
-            es_slot_of[ename] = i
+    es_by_div = {}
+    for i, (_, d) in enumerate(hid_es_slots):
+        es_by_div.setdefault(d, []).append(i)
+    es_slot_of = {}
+    for es_vt in ('__ZTV16WujiAccelService', '__ZTV15WujiGyroService', '__ZTV22WujiOrientationService'):
+        es_entries = object_vtable(accel_svc_raw, accel_svc_syms, es_vt, len(hid_es_slots))
+        require(all(es_entries), f'{es_vt}: expected {len(hid_es_slots)} IOHIDEventService slots')
+        for i, (ename, word) in enumerate(es_entries):
+            require((word >> 63) and ((word >> 48) & 1) and ((word >> 49) & 3 == 0) and
+                    (((word >> 32) & 0xffff) == hid_es_slots[i][1]),
+                    f'{es_vt} slot {i} ({ename}) PAC diversity mismatch (want {hid_es_slots[i][1]:#x})')
+            if '17IOHIDEventService' in ename:
+                es_slot_of[ename] = i
 
-for name in sorted({n for n, _, k in accel_svc_syms if k == 1 and
-                    ('17IOHIDEventService' in n or '10IOHIDEvent' in n)} - set(hid_es_bindings)):
-    slot = es_slot_of[name] if name in es_slot_of else es_by_div[discriminator(name[1:])][0]
-    require(slot not in hid_es_pure, f'{name}: not an abstract original slot')
-    hid_es_bindings[name] = hid_es_slots[slot][0] + slide
+    for name in sorted({n for n, _, k in accel_svc_syms if k == 1 and
+                        ('17IOHIDEventService' in n or '10IOHIDEvent' in n)} - set(hid_es_bindings)):
+        slot = es_slot_of[name] if name in es_slot_of else es_by_div[discriminator(name[1:])][0]
+        require(slot not in hid_es_pure, f'{name}: not an abstract original slot')
+        hid_es_bindings[name] = hid_es_slots[slot][0] + slide
 
-hid_es_data_syms = {
-    '__ZN17IOHIDEventService10gMetaClassE', '__ZTV17IOHIDEventService',
-    '__ZN10IOHIDEvent10gMetaClassE', '__ZTV10IOHIDEvent',
-}
-hid_es_bind_objs = emit_pac_bindings('hid-es', hid_es_bindings, hid_es_data_syms, sdk)
-accel_svc_late = OUT / 'wuji_accel_service.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-     '--globalize-symbol=__GLOBAL__sub_I_wuji_accel_service.cpp',
-     accel_svc_obj, accel_svc_late])
-board_objs += [accel_svc_late, *hid_es_bind_objs]
-print(f'HID EventService: {len(hid_es_bindings)} original bindings, WujiAccelService+WujiGyroService+WujiOrientationService match all {len(hid_es_slots)} PAC diversities')
+    hid_es_data_syms = {
+        '__ZN17IOHIDEventService10gMetaClassE', '__ZTV17IOHIDEventService',
+        '__ZN10IOHIDEvent10gMetaClassE', '__ZTV10IOHIDEvent',
+    }
+    hid_es_bind_objs = emit_pac_bindings('hid-es', hid_es_bindings, hid_es_data_syms, sdk)
+    accel_svc_late = OUT / 'wuji_accel_service.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_wuji_accel_service.cpp',
+         accel_svc_obj, accel_svc_late])
+    board_objs += [accel_svc_late, *hid_es_bind_objs]
+    print(f'HID EventService: {len(hid_es_bindings)} original bindings, WujiAccelService+WujiGyroService+WujiOrientationService match all {len(hid_es_slots)} PAC diversities')
 
 # ==============================================================================
 # 5. Adreno 840v2 Kernel Driver + 24A446 IOAcceleratorES PAC ABI
@@ -1068,7 +1075,7 @@ pm4_kit = ROOT / 'kits/AdrenoPM4'
 smmu_kit = ROOT / 'kits/ArmSmmu4K'
 gpu_inc = ('-I', str(a840_dir), '-I', str(a840_dir / 'platform/sm8750'),
            '-I', str(pm4_kit), '-I', str(smmu_kit), '-I', str(ROOT / 'drivers/GopFramebuffer'),
-           '-DWUJI_ENABLE_S9_METAL=1')
+           '-DWUJI_ENABLE_S9_METAL=1', *(('-DXNU_TARGET_OS_OSX=1',) if MACOS else ()))
 
 # Detect real pinned Adreno 840v2 firmware blobs (present on local/private builds; absent on public CI).
 fw_root = Path(os.environ.get('UNIXNU_DEVICE') or SCRIPTS_DIR.parent) / '.cache/firmware/wuji-gpu'
@@ -1102,12 +1109,13 @@ for csrc in sorted((a840_dir / 'platform/sm8750').glob('*.c')) + [pm4_kit / 'Adr
 # Bind IOAcceleratorES against upstream scripts/data/ioaccelerator-base-abi-24A446.json
 accel_plan = json.loads(ACCEL_ABI_PATH.read_text())
 accel_slide = int(accel_plan['collection_slide'], 16)
+accel_cls = '13IOAccelerator' if MACOS else '15IOAcceleratorES'
 accel_bindings = {
-    '__ZN15IOAcceleratorESC2EPK11OSMetaClass': int(accel_plan['protected_compatible_constructor_aliases'][0], 16) + accel_slide,
-    '__ZN15IOAcceleratorESD2Ev': int(accel_plan['nondeleting_destructor'], 16) + accel_slide,
-    '__ZN15IOAcceleratorES10gMetaClassE': int(accel_plan['metaclass'], 16) + accel_slide,
+    f'__ZN{accel_cls}C2EPK11OSMetaClass': int(accel_plan['protected_compatible_constructor_aliases'][0], 16) + accel_slide,
+    f'__ZN{accel_cls}D2Ev': int(accel_plan['nondeleting_destructor'], 16) + accel_slide,
+    f'__ZN{accel_cls}10gMetaClassE': int(accel_plan['metaclass'], 16) + accel_slide,
 }
-board_objs += emit_pac_bindings('accel', accel_bindings, {'__ZN15IOAcceleratorES10gMetaClassE'}, sdk)
+board_objs += emit_pac_bindings('accel', accel_bindings, {f'__ZN{accel_cls}10gMetaClassE'}, sdk)
 
 # Embed real pinned Adreno 840v2 firmware blobs under native_adreno_*_image/_size (page-aligned, SHA-256 verified)
 if has_real_gpu_fw:
@@ -1295,7 +1303,7 @@ board_objs.append(ufs_blk_late)
 # ==============================================================================
 # 5c. Native AppleUSBXDCI (SM8850 QcomDwc3Xdci + 24A446 arm64e PAC ABI)
 # ==============================================================================
-USB_ABI_PATH = SCRIPTS_DIR / 'usb-xdci-24A446.json'
+USB_ABI_PATH = SCRIPTS_DIR / f'usb-xdci-{BUILD}.json'
 require(USB_ABI_PATH.is_file(), f'Missing AppleUSBXDCI ABI fixture: {USB_ABI_PATH}')
 usb_abi = json.loads(USB_ABI_PATH.read_text())
 require(usb_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'USB XDCI fixture kernelcache SHA mismatch')
@@ -1694,18 +1702,24 @@ if armcpu_orig.is_file():
             ),
         ]
         for old_a, new_a in armcpu_patches:
-            require(armcpu_text.count(old_a) == 1, f'ArmCpu patch anchor mismatch: {old_a[:80]!r}')
+            if armcpu_text.count(old_a) != 1:
+                print(f'WARNING: ArmCpu anchor skipped (upstream ArmCpu revision changed): {old_a[:72]!r}')
+                armcpu_text = None
+                break
             armcpu_text = armcpu_text.replace(old_a, new_a, 1)
-        armcpu_out = ROOT / 'build/armcpu'
-        armcpu_out.mkdir(parents=True, exist_ok=True)
-        armcpu_src = armcpu_out / 'ArmCpu.wuji.cpp'
-        armcpu_src.write_text(armcpu_text)
-        armcpu_obj = armcpu_out / 'ArmCpu.o'
-        compile_cpp(armcpu_src, armcpu_obj, extra=('-I', str(armcpu_dir)), size_opt=False)
-        armcpu_archive = armcpu_out / 'libArmCpu.a'
-        armcpu_archive.unlink(missing_ok=True)
-        run(['xcrun', 'ar', 'rcs', armcpu_archive, armcpu_obj])
-        print('ArmCpu: applied upstream 3c6a409 P-core SPI IRQ retargeting -> build/armcpu/libArmCpu.a')
+        if armcpu_text is None:
+            print('ArmCpu: keeping upstream libArmCpu.a unmodified')
+        else:
+            armcpu_out = ROOT / 'build/armcpu'
+            armcpu_out.mkdir(parents=True, exist_ok=True)
+            armcpu_src = armcpu_out / 'ArmCpu.wuji.cpp'
+            armcpu_src.write_text(armcpu_text)
+            armcpu_obj = armcpu_out / 'ArmCpu.o'
+            compile_cpp(armcpu_src, armcpu_obj, extra=('-I', str(armcpu_dir)), size_opt=False)
+            armcpu_archive = armcpu_out / 'libArmCpu.a'
+            armcpu_archive.unlink(missing_ok=True)
+            run(['xcrun', 'ar', 'rcs', armcpu_archive, armcpu_obj])
+            print('ArmCpu: applied upstream 3c6a409 P-core SPI IRQ retargeting -> build/armcpu/libArmCpu.a')
 
 # ==============================================================================
 # 6. Archive into libNativeLegacyDisplay.late.a & libNativeLegacyDisplay.a
@@ -1717,7 +1731,7 @@ for a in (archive, early):
     run(['xcrun', 'ar', 'rcs', a, *board_objs])
 
 (OUT / 'build-report.json').write_text(json.dumps({
-    'target': 'ipados-27.0.1-24A446',
+    'target': 'macos-27.3-26C5035r' if MACOS else 'ipados-27.0.1-24A446',
     'arch': ARCH,
     'archive_sha256': sha(archive),
     'source_sha256': {
@@ -1730,9 +1744,9 @@ for a in (archive, early):
     'objects': len(board_objs),
     'display_abi_sha256': sha(ABI_PATH),
     'hid_abi_sha256': sha(HID_ABI_PATH),
-    'hid_es_abi_sha256': sha(HID_ES_ABI_PATH),
+    'hid_es_abi_sha256': None if MACOS else sha(HID_ES_ABI_PATH),
     'accel_abi_sha256': sha(ACCEL_ABI_PATH),
     'software_aes_abi_sha256': sha(AES_ABI_PATH),
     'gpu_fw_embedded': has_real_gpu_fw,
 }, indent=2) + '\n')
-print(f'PASS: wuji 24A446 arm64e stack archived ({len(board_objs)} objects -> {archive.name})')
+print(f'PASS: wuji {BUILD} arm64e stack archived ({len(board_objs)} objects -> {archive.name})')

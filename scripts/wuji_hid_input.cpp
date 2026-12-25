@@ -478,11 +478,15 @@ WujiHidInput::ensureEdgeInstalled()
 	if (buttonsOnly || edgeChecked) {
 		return;
 	}
+#if !defined(WUJI_MACOS27)
 	IORegistryEntry *driver = wuji_edge::findEventDriver(this, 4U);
 	if (driver) {
 		edgeChecked = true;
 		wuji_edge::install(driver);
 	}
+#else
+	edgeChecked = true;
+#endif
 }
 
 IOReturn

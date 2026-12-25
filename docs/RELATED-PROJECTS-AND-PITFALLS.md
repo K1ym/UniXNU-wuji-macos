@@ -1,37 +1,31 @@
 # Related Projects, Full-12G RAM Design & Pitfalls Avoided
 
-Researched 2026-12-25 across the active UniXNU macOS 27.3 (`26C5035r`) and Snapdragon 8 Elite / Gen 5 ecosystem.
+Updated 2026-12-25 after auditing SM8850P (`iceland` / `OPD2513`), SM8845P (`opd2515`), SM8750 (`erhai` v0.15.0 `TurnipMetal`), and SM8550 (`sheng`) macOS 27.3 (`26C5035r`) ports.
 
 ## Reference Projects Surveyed
 
 | Project | SoC / GPU | Key Takeaways for Wuji SM8850 |
 |---|---|---|
-| [`UniXNU/UniXNU`](https://github.com/UniXNU/UniXNU) (`4a9aab7`) | Framework | macOS 27.3 `26C5035r` 77-patch OS stack, `#435` promoted 8 generic arm64e patches, Spotlight-off default, SIP-safe SecureToken disable, `smbfs`, `FairPlayIOKit`, `GopFramebuffer` ABI v2 + `CursorPlane`. |
-| [`UniXNU/UniXNU-sheng`](https://github.com/UniXNU/UniXNU-sheng) (`5f4c6cc`) | SM8550 / A740 | Primary daily macOS 27.3 reference: Hybrid 16K/4K, `aks-keybag=1`, `aks-data-identity=1`, `dpu-vblank=1`, 4 verified `26C5035r` `text_fixups`, public `26C5035r` ABI fixture JSONs. |
-| [`GuangYiDing/OPPO-Pad-Mini-macOS-Release`](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release) | **SM8845P / A829** | Closest sibling SoC (Snapdragon 8 Gen 5, 8.8" tablet) running native macOS 27.3! Uses `owned_memory_size = "0x180000000"` + `owned_memory_excluded_ranges` + `owned_memory_outside_ranges = 64` + `reclaim-bs=1` + explicit `owned_memory_outside_reserved` + GPU/HTW/CPUSS LLCC tuning. |
-| [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v0.15.0`) | SM8750 / A830 | Proven Gen8 macOS 27.3 bring-up, charging pump/cell-temp thermal design, TurnipMetal comparison benchmarks. |
-| [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) (PR #93, #97, #98, #99) | A740/A750 → A830 | Zero-`metal2vulkan` native `AIR -> NIR -> IR3 -> PM4`. PR #93 (split into #98/#99) provides clean chip-templated A8XX emitter; PR #97 adds macOS 27.3 Liquid Glass SYSMEM FBF & XR10 optimizations. |
-| [`snwct/NativeMetal_SM8750`](https://github.com/snwct/NativeMetal_SM8750) | SM8750 / A830 | Active SM8750 fork of NativeMetal integrating `pm4-a830`, `with_gfx_compute` `libnir.a`, and macOS 27.3 fixes (`b3b2d7a` chip_id derivation from `fn->_device`). |
-| [`UniXNU/DarwinBoot`](https://github.com/UniXNU/DarwinBoot) (`28bf7ae`) | UEFI Loader | `DarwinDynamicHighWindowSize` (spans full high DDR bank up to 16 GiB!), `32 MiB` 16K L2 kernel alignment (`65b337a`), `ExitBootServices` hardening (`44dd5f0`). |
-| [`UniXNU/Adreno740`](https://github.com/UniXNU/Adreno740) (`7bc4d61`) | Kernel GPU | `29ae992` (16K/4K hybrid, Method 21 `SubmitManifestFlex`, `STAT` page), `1a52bb3` (default `owned_coherent`), **`7bc4d61` (disable IFPC `CP_SET_MARKER 0x101` before context reset / SMMU table switch)**. |
+| [`zhangxucheng018/UniXNU-iceland`](https://github.com/zhangxucheng018/UniXNU-iceland) | **SM8850P / A840** | **Game-changer**: Verified Oryon V3 is **4 KiB-only (`TGran16 = 0`)**! Running macOS 27.3 with **13.50 / 16 GiB RAM**, `iceland-4k-39bit-va.patch`, `iceland-block-descriptor-pac.patch` (`0xC0BB`/`0x6AE1`), `iceland-arm64e-ptmf-workloop.patch`, `iceland-darwin26-lockdown-sysctl.patch`, Adreno 840 `NativeMetal`, UBWC 6.0 144 Hz, WCN7860 Wi-Fi 7! |
+| [`KMUIPRO/UniXNU-iceland`](https://github.com/KMUIPRO/UniXNU-iceland) | **SM8850P 12+256** | Exact 12 GB + 256 GB sibling SKU on `26C5035r`; confirmed `owned_memory_size = "0x180000000"` + `excluded_ranges = 64` + `outside_ranges = 64` + `0xb0000000:0x08000000` reserved + `cs-lazy=1` + `boot-payload-release=1`. |
+| [`UniXNU/UniXNU`](https://github.com/UniXNU/UniXNU) (`4a9aab7`) | Framework | Already includes **PR #376** (`BOOTSTRAP_TABLE_SIZE=34` on native 4K for >7 GiB RAM!), 77 macOS 27.3 OS patches, `#435` promoted 8 arm64e patches, Spotlight-off, `smbfs`, `FairPlayIOKit`. |
+| [`UniXNU/UniXNU-sheng`](https://github.com/UniXNU/UniXNU-sheng) (`5f4c6cc`) | SM8550 / A740 | Primary daily macOS 27.3 reference: public `26C5035r` ABI fixture JSONs, 4 verified `text_fixups`, `aks-keybag=1`, `aks-data-identity=1`, `dpu-vblank=1`. |
+| [`GuangYiDing/OPPO-Pad-Mini-macOS-Release`](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release) | SM8845P / A829 | 8.8" Snapdragon 8 Gen 5 tablet running macOS 27.3; `reclaim-bs=1`, `outside_reserved`, LLCC tuning (`GPU+HTW` + `CPUSS`). |
+| [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`v0.15.0`) | SM8750 / A830 | **TurnipMetal** (BSD-2-Clause-Patent, 12,451 LoC, zero `metal2vulkan`): LLVM AIR->NIR->ir3 direct to Mesa Turnip, **MotionMark 1.3.1 = 3,471** (3.4x over 0.14.1), 115 FPS scroll, 24 us submit-wait! Strong reference/fallback alongside `NativeMetal`. |
+| [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) (PR #93/#97/#98/#99) & [`snwct/NativeMetal_SM8750`](https://github.com/snwct/NativeMetal_SM8750) | A740 → A830 | Native `AIR -> NIR -> IR3 -> PM4`; PR #93 chip-templated A8XX emitter + PR #97 macOS 27.3 Liquid Glass SYSMEM FBF & XR10 fixes. |
+| [`UniXNU/DarwinBoot`](https://github.com/UniXNU/DarwinBoot) (`28bf7ae`) | UEFI Loader | `DarwinDynamicHighWindowSize` (spans full high DDR bank up to 16 GiB!), `ExitBootServices` hardening (`44dd5f0`). |
+| [`UniXNU/Adreno740`](https://github.com/UniXNU/Adreno740) (`7bc4d61`) | Kernel GPU | **`7bc4d61` (disable IFPC `CP_SET_MARKER 0x101` before context reset/SMMU switch)**, `owned_coherent` default, Method 21 `SubmitManifestFlex`. |
 
 ## Critical Pitfalls Avoided Day 1
 
-1. **Full 12 GiB RAM (`window-outside-memory-adoption` + PR #388)**
-   - Without **UniXNU PR #388** (`0030-upstream-pr388-outside-memory-cache-sync.patch`), `cache_sync_page()` tests only `isphysmem(paddr)` (boot window) and falls back to single-CPU set/way D-cache flush on adopted low-bank pages — causing random SMP cache coherency corruption!
-   - Fixed by testing `isphysmem(paddr) || pmap_valid_page(pp)`.
-2. **WCN7860 Wi-Fi DMA Overlap with UEFI `DXE_Heap`**
-   - `wuji_wifi_dma` uses fixed `0xB0000000..0xB8000000` (128 MiB), which overlaps `DXE_Heap` (`0xB00F0000..0xC3290000`, marked `Conv` in UEFI MemoryMap).
-   - Without `owned_memory_outside_reserved = ["0xb0000000:0x8000000", "0xd0000000:0x70000"]`, outside-memory adoption hands Wi-Fi DMA pages directly to XNU VM.
-3. **`wimg_to_pte()` Missing `pa_valid(pa)` on macOS**
-   - `UniXNU-main`'s macOS `pmap.c` checked only `is_dram_addr(pa)` for `VM_WIMG_WCOMB`. Our `0016-wuji-sm8850-dma-nc.patch` restores `|| pa_valid(pa)` alongside the 4 SM8850 low-DDR carveouts (`cmd-db/SMEM`, `ADSP`, `Wi-Fi DMA`, `AudioReach DMA`).
-4. **GPU IFPC Mid-Prologue Collapse (`Adreno740` `7bc4d61`)**
-   - `scripts/adreno840/NativeAdrenoRing.cpp` emitted `CP_SET_MARKER(IFPC_DISABLE)` at the *end* of `emitPrologue()`. Moved to the *start* (before context reset/flush/WFI) and bumped `NativeAdrenoRingPrologueWords` from 11 to 13.
-5. **`__PRELINK_TEXT` Overflow (`UniXNU` PR #405)**
-   - Deep CI workspace paths bloat `__TEXT,__cstring` via `__FILE__`. `.github/workflows/build-macos27.yml` passes `-fmacro-prefix-map` to keep it compact.
-6. **GPU Bundle View Auth-Open Bypass (`UniXNU` PR #387)**
-   - Included as `0031-upstream-pr387-gpubundle-auth-open.patch` (`mp->mnt_devvp` check).
-7. **Duplicate SM8850 `AFF2` Patch**
-   - `0004-sm8850-mpidr-aff2-cpu-number.patch` is superseded by upstream `arm64-aff2-mpidr-and-16cpus.patch` and removed from `soc/sm8850/patches/xnu-12377/series`.
-8. **Outdated `24A446` vs `26C5035r` ABI Fixtures**
-   - Wuji's `scripts/build-gop-legacy-display-27.py` on `ipados27` explicitly rejected `MACOS=True` and referenced `*-24A446.json`. Stage 0 imported the public `26C5035r` fixtures from `UniXNU-sheng`; Stage 1/2 will update `build-gop-legacy-display-27.py` for `26C5035r`.
+1. **SM8850/SM8850P Hardware Is 4 KiB-Only (`TGran16 = 0`)**: Earlier Stage 0 draft assumed 16 KiB pages (from SM8550 `sheng`). Hardware verification on `iceland` SM8850P proves Oryon V3 cannot run 16 KiB kernel pages — immediately switched to Native 4 KiB + `0032-sm8850-4k-39bit-va.patch`.
+2. **Full ~12 GiB RAM on 4 KiB (`PR #376` + `0032` + `DarwinBoot` + `PR #388`)**: Upstream `BOOTSTRAP_TABLE_SIZE=34` + 47-bit TTBR0 user / 39-bit TTBR1 kernel + `DarwinDynamicHighWindowSize` + `outside-memory-adoption` + `0030` (`pmap_valid_page(pp)` in `cache_sync_page()`).
+3. **WCN7860 Wi-Fi DMA Overlap with UEFI `DXE_Heap`**: `0xB0000000..0xB8000000` overlaps `DXE_Heap` (`Conv` in UEFI MemoryMap); explicitly shielded in `owned_memory_outside_reserved`.
+4. **`wimg_to_pte()` Missing `pa_valid(pa)` on macOS**: Fixed in `0016-wuji-sm8850-dma-nc.patch`.
+5. **Apple arm64e Signed Block Descriptors (`0xC0BB`) & isa (`0x6AE1`)**: Fixed in `0034-iceland-block-descriptor-pac.patch` (upstream LLVM-24 doesn't implement `ptrauth_signed_block_descriptors`).
+6. **arm64e PTMF `vfpthunk` Equality in `IOServicePM` / `IOWorkLoop`**: Fixed in `0035-iceland-arm64e-ptmf-workloop.patch` (rebased cleanly on top of upstream `arm64e-workloop-active-eventsource.patch`).
+7. **GPU IFPC Mid-Prologue Collapse (`Adreno740` `7bc4d61`)**: Patched in `scripts/adreno840/NativeAdrenoRing.{h,cpp}`.
+8. **`__PRELINK_TEXT` Overflow (`PR #405`)**: `-fmacro-prefix-map` enabled in `.github/workflows/build-macos27.yml`.
+9. **GPU Bundle View Auth-Open Bypass (`PR #387`)**: Fixed in `0031-upstream-pr387-gpubundle-auth-open.patch`.
+10. **Corrupted Base64 JSON Fixtures**: Re-fetched `legacy-display-26C5035r.json` and `hid-event-service-26C5035r.json` via raw GitHub API; all 7 `*-26C5035r.json` validated with `json.loads()`.
+11. **`26C5035r` `IOHIDDevice` Slot Shift (334 vs 207) & `13IOAccelerator`**: `scripts/build-gop-legacy-display-27.py` updated to look up `handleOpen` dynamically, skip iPadOS-only `wuji_accel_service.cpp`, guard `wuji_edge::install()`, bind `13IOAccelerator` with `-DXNU_TARGET_OS_OSX=1`, and use `usb-xdci-{BUILD}.json`.
