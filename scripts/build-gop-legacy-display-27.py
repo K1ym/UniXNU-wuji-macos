@@ -916,7 +916,13 @@ hc_slot = slot_of.get('__ZN11IOHIDDevice11handleCloseEP9IOServicej')
 if hc_slot is not None and hc_slot > 0:
     ho_slot = hc_slot - 1
     ho_sym = '__ZN11IOHIDDevice10handleOpenEP9IOServicejPv'
-    require(hid_slots[ho_slot][1] == discriminator(ho_sym[1:]), f'IOHIDDevice::handleOpen slot {ho_slot} diversity mismatch')
+    ho_vt_names = [
+        ent[0] for vt in hid_vtables
+        for ent in (object_vtable(hid_raw, hid_syms, vt, len(hid_slots))[ho_slot],)
+        if ent
+    ]
+    require(any('handleOpen' in n for n in ho_vt_names),
+            f'IOHIDDevice::handleOpen slot {ho_slot} vtable mismatch: {ho_vt_names}')
     hid_bindings.setdefault(ho_sym, hid_slots[ho_slot][0] + slide)
 
 for name in sorted({n for n, _, k in hid_syms if k == 1 and '11IOHIDDevice' in n} - set(hid_bindings)):
@@ -939,7 +945,10 @@ board_objs += [hid_late, *hid_bind_objs]
 # 4b. WujiAccelService (Immediate Landscape Rotation, 24A446 IOHIDEventService PAC ABI)
 # ==============================================================================
 if MACOS:
-    print('HID EventService: skipped on macOS 27.3 (iPadOS auto-rotate only; 26C5035r fixture omits accel/gyro/orientation)')
+    print('HID EventService: using pure-integer macOS 27.3 stub (26C5035r fixture omits accel/gyro/orientation)')
+    accel_stub_obj = OUT / 'wuji_accel_service_macos_stub.o'
+    compile_cpp(SCRIPTS_DIR / 'wuji_accel_service_macos_stub.cpp', accel_stub_obj, extra=('-I', str(SCRIPTS_DIR)))
+    board_objs.append(accel_stub_obj)
     hid_es_bindings = {}
 else:
     require(HID_ES_ABI_PATH.is_file(), f'Missing IOHIDEventService ABI fixture: {HID_ES_ABI_PATH}')
