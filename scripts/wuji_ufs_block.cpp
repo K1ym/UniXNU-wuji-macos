@@ -31,8 +31,8 @@ int native_verified_block_manifest_sha384(dev_t device, const char *uuid, uint8_
 
 namespace {
 
-constexpr const char *kWujiOsUuid    = "2F8E6EED-68D5-4261-B8A3-12571BAA2DD4";
-constexpr const char *kWujiSysOsUuid = "F914C62A-AD00-47C6-8281-5746291C339A";
+constexpr const char *kWujiOsUuid    = "84581E99-85BE-4957-AC53-2947E887B3E4";
+constexpr const char *kWujiSysOsUuid = "6678E466-2F88-4C56-9408-DC7361BAA0BA";
 constexpr uint32_t    kStageBytes    = 128U * 1024U;
 
 bool

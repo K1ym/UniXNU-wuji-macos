@@ -1083,4 +1083,13 @@ native_legacy_display_late_probe(void)
 	native_legacy_display_checkpoint();
 }
 
+/* Strong definition for macos-droidvm-k27-parity.patch; avoids weak-def chained-fixup imports in XnuPrelink. */
+void
+native_exit_trace(int pid, const char *name, int status)
+{
+	(void)pid;
+	(void)name;
+	(void)status;
+}
+
 }

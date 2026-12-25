@@ -606,20 +606,20 @@ index 0000000..5a5ba88
 + * Dynamic SHNGROOT + 24A446 per-4KiB block verification & GPT/APFS slice parser.
 + * Shared inline-clean helpers so host unit tests and kernel compile identical logic.
 + */
-+#define WUJI_ROOTOS_UUID_DEFAULT   "2F8E6EED-68D5-4261-B8A3-12571BAA2DD4"
-+#define WUJI_SYSTEMOS_UUID_DEFAULT "F914C62A-AD00-47C6-8281-5746291C339A"
++#define WUJI_ROOTOS_UUID_DEFAULT   "84581E99-85BE-4957-AC53-2947E887B3E4"
++#define WUJI_SYSTEMOS_UUID_DEFAULT "6678E466-2F88-4C56-9408-DC7361BAA0BA"
 +
 +static const uint8_t wuji_pin_os_sha256[32] = {
-+	0x8a, 0x12, 0xcd, 0xad, 0x43, 0xf8, 0xf0, 0xd3,
-+	0x3d, 0xad, 0xcf, 0x01, 0xa8, 0x00, 0xa5, 0x60,
-+	0x22, 0x2b, 0xaf, 0x40, 0xc0, 0x5f, 0x71, 0x37,
-+	0x4c, 0x46, 0x0b, 0xa5, 0x7b, 0xa3, 0xa7, 0x39,
++	0x40, 0xd8, 0x28, 0x2e, 0xb8, 0x65, 0x0d, 0xa9,
++	0xb4, 0xd7, 0x43, 0x7a, 0x98, 0x17, 0x64, 0xc4,
++	0x8d, 0x47, 0xee, 0x4b, 0xdc, 0x5b, 0x8b, 0x36,
++	0x22, 0x48, 0xf2, 0x5e, 0xcb, 0xce, 0x0e, 0x70,
 +};
 +static const uint8_t wuji_pin_sysos_sha256[32] = {
-+	0xd5, 0xb4, 0x87, 0x3d, 0x35, 0xc8, 0x5f, 0x96,
-+	0xea, 0xaf, 0xaa, 0x31, 0xc5, 0x96, 0x02, 0xb4,
-+	0x85, 0xaf, 0xe3, 0x3b, 0x50, 0x67, 0xef, 0xf1,
-+	0xaf, 0x67, 0xba, 0x31, 0x20, 0x4c, 0xdb, 0x4a,
++	0x14, 0x33, 0x0e, 0xd9, 0x90, 0xfe, 0x70, 0x22,
++	0x11, 0x4b, 0x10, 0x71, 0x8f, 0x4d, 0xef, 0xe3,
++	0x04, 0x9d, 0x49, 0xb6, 0xe5, 0xd5, 0x2f, 0xd3,
++	0xac, 0x71, 0xa4, 0x87, 0x54, 0x1c, 0xd1, 0xf3,
 +};
 +
 +struct wuji_shng_window_spec {
@@ -2933,7 +2933,7 @@ index 0000000..5a5ba88
 +	if (rdev == wuji_ufs.bdev) {
 +		return TRUE;
 +	}
-+#if (DEVELOPMENT || DEBUG) && !XNU_TARGET_OS_OSX
++#if (DEVELOPMENT || DEBUG)
 +	{
 +		extern int native_verified_block_root_authorized(dev_t device);
 +		if (native_verified_block_root_authorized(rdev)) {
@@ -2949,7 +2949,7 @@ index 0000000..5a5ba88
 +int
 +wuji_ufs_rootdev(dev_t *dev, char *bsd_name, size_t bsd_name_len)
 +{
-+#if (DEVELOPMENT || DEBUG) && !XNU_TARGET_OS_OSX
++#if (DEVELOPMENT || DEBUG)
 +	extern int wuji_ufs_block_rootdev(dev_t *dev, char *bsd_name, size_t bsd_name_len);
 +	return wuji_ufs_block_rootdev(dev, bsd_name, bsd_name_len);
 +#else
@@ -4723,7 +4723,7 @@ index bad58ea..b7370cf 100644
  #include <sys/socketvar.h>              /* for socketinit() */
  #include <sys/protosw.h>                /* for domaininit() */
 +
-+#if (DEVELOPMENT || DEBUG) && !XNU_TARGET_OS_OSX
++#if (DEVELOPMENT || DEBUG)
 +#undef XNU_OWNER_ROOT_AUDIT
 +#define XNU_OWNER_ROOT_AUDIT 1
 +#undef XNU_OWNER_ROOT_TRUST
@@ -4736,7 +4736,7 @@ index bad58ea..b7370cf 100644
  	/* Initialize the file systems. */
  	bsd_init_kprintf("calling vfsinit\n");
  	vfsinit();
-+#if (DEVELOPMENT || DEBUG) && !XNU_TARGET_OS_OSX
++#if (DEVELOPMENT || DEBUG)
 +	{
 +		extern int native_ram_block_init(void);
 +		(void)native_ram_block_init();
@@ -4753,7 +4753,7 @@ index 5a7f6fe..8267aed 100644
   *		word width of the kernel. Once the self-exec completes, the
   *		initproc might be different.
   */
-+#if (DEVELOPMENT || DEBUG) && !XNU_TARGET_OS_OSX
++#if (DEVELOPMENT || DEBUG)
 +#undef XNU_OWNER_CACHE_MOUNT
 +#define XNU_OWNER_CACHE_MOUNT 1
 +#undef XNU_OWNER_CACHE_STARTUP
@@ -4767,10 +4767,10 @@ index 5a7f6fe..8267aed 100644
 +#undef XNU_NATIVE_RAM_BLOCK
 +#define XNU_NATIVE_RAM_BLOCK 1
 +#ifndef XNU_OWNER_ROOT_VOLUME_UUID
-+#define XNU_OWNER_ROOT_VOLUME_UUID "2F8E6EED-68D5-4261-B8A3-12571BAA2DD4"
++#define XNU_OWNER_ROOT_VOLUME_UUID "84581E99-85BE-4957-AC53-2947E887B3E4"
 +#endif
 +#undef XNU_OWNER_CACHE_VOLUME_UUID
-+#define XNU_OWNER_CACHE_VOLUME_UUID "F914C62A-AD00-47C6-8281-5746291C339A"
++#define XNU_OWNER_CACHE_VOLUME_UUID "6678E466-2F88-4C56-9408-DC7361BAA0BA"
 +#ifndef XNU_OWNER_DATA_VOLUME_UUID
 +#define XNU_OWNER_DATA_VOLUME_UUID "*"
 +#endif
@@ -4819,7 +4819,7 @@ index 2b49e3c..8847b6f 100644
  	return result;
  }
  
-+#if (DEVELOPMENT || DEBUG) && !XNU_TARGET_OS_OSX
++#if (DEVELOPMENT || DEBUG)
 +#undef XNU_OWNER_BOOT_MANIFEST
 +#define XNU_OWNER_BOOT_MANIFEST 1
 +#endif
