@@ -249,14 +249,44 @@ jobs:
           NM_AIR_CHIP_ID: "a840"
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          def sha256(p: Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+          out_root = Path("out/wuji/macos-27.3-26C5035r")
+          kernels = sorted(out_root.rglob("kernel.macho"))
+          assert kernels, "kernel.macho not found under out/wuji/macos-27.3-26C5035r"
+          kpath = kernels[0]
+          kj_path = kpath.with_suffix(".json")
+          assert kj_path.is_file(), f"Missing {kj_path}"
+          kj = json.loads(kj_path.read_text())
+          actual_ksha = sha256(kpath)
+          assert kj.get("candidate_sha256") == actual_ksha, f"kernel.json candidate_sha256 mismatch: {kj.get('candidate_sha256')} != {actual_ksha}"
+          abi_h = Path("drivers/Adreno740/NativeAdrenoABI.h")
+          assert abi_h.is_file(), f"Missing {abi_h}"
+          abi_sha = sha256(abi_h)
+          if not kj.get("adreno_abi_sha256"):
+              kj["adreno_abi_sha256"] = abi_sha
+              kj_path.write_text(json.dumps(kj, indent=2) + "\n")
+              print(f"Stamped adreno_abi_sha256={abi_sha} into {kj_path}")
+          else:
+              print(f"kernel.json already carries adreno_abi_sha256={kj['adreno_abi_sha256']}")
+          PY
           ./unixnu build payload -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" --data-ramdisk "$RUNNER_TEMP/data.dbr"
           EXPECTED_NM_REV=$(git -C "${{ github.workspace }}/NativeMetal" rev-parse HEAD)
           python3 - "$EXPECTED_NM_REV" <<'PY'
           import json, sys
           from pathlib import Path
           expected_rev = sys.argv[1]
-          receipt_path = Path("build/native-metal-plugin-macos27/bundle-receipt.json")
-          assert receipt_path.is_file(), f"Missing {receipt_path}"
+          cands = sorted(Path("out/wuji/macos-27.3-26C5035r").rglob("bundle-receipt.json")) or sorted(Path("build").rglob("bundle-receipt.json"))
+          assert cands, "Missing bundle-receipt.json under out/wuji/macos-27.3-26C5035r or build/"
+          receipt_path = cands[0]
+          print(f"Found receipt at {receipt_path}")
           r = json.loads(receipt_path.read_text())
           print("NativeMetal receipt:", json.dumps(r, indent=2))
           assert r.get("m2v_runtime") is False, f"m2v_runtime != False: {r}"
@@ -305,9 +335,11 @@ jobs:
                       (target / str(p.relative_to(out_root)).replace('/', '__')).write_text(text)
           if Path('status-macos27.json').is_file():
               (target / 'status-macos27.json').write_text(sanitize(Path('status-macos27.json').read_text(errors='replace')))
-          rc = Path('UniXNU/build/native-metal-plugin-macos27/bundle-receipt.json')
-          if rc.is_file():
-              (target / 'bundle-receipt.json').write_text(sanitize(rc.read_text(errors='replace')))
+          rcs = sorted(out_root.rglob('bundle-receipt.json')) if out_root.is_dir() else []
+          if not rcs and Path('UniXNU/build').is_dir():
+              rcs = sorted(Path('UniXNU/build').rglob('bundle-receipt.json'))
+          if rcs:
+              (target / 'bundle-receipt.json').write_text(sanitize(rcs[0].read_text(errors='replace')))
           print(f'Staged {count} sanitized logs')
           PY
 
@@ -374,9 +406,9 @@ jobs:
               done
             fi
             [ -f "$RUNNER_TEMP/data.dbr" ] && cp -a "$RUNNER_TEMP/data.dbr" "$STAGE/data.dbr"
-            rc="UniXNU/build/native-metal-plugin-macos27/bundle-receipt.json"
-            [ -f "$rc" ] && cp -a "$rc" "$STAGE/bundle-receipt.json"
-            bpath=$(find UniXNU/out UniXNU/build -maxdepth 4 -name "NativeAdrenoMetal.bundle" 2>/dev/null | head -n 1 || true)
+            rc=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "bundle-receipt.json" 2>/dev/null | head -n 1 || true)
+            [ -n "$rc" ] && [ -f "$rc" ] && cp -a "$rc" "$STAGE/bundle-receipt.json"
+            bpath=$(find UniXNU/out/wuji/macos-27.3-26C5035r -type d -name "NativeAdrenoMetal.bundle" 2>/dev/null | head -n 1 || true)
             [ -n "$bpath" ] && cp -a "$bpath" "$STAGE/"
             (cd "$STAGE" && find . -maxdepth 2 -type f | sort | xargs shasum -a 256 > SHA256SUMS)
             ls -lh "$STAGE"

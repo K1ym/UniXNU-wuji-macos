@@ -29,6 +29,7 @@ include = [
   "QcomGeniSpi",
   "QcaBluetooth",
   "ArmSmmu4K",
+  "Adreno740",
   "AdrenoFirmware",
   "AdrenoPM4",
 ]
