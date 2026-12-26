@@ -29,7 +29,6 @@ include = [
   "QcomGeniSpi",
   "QcaBluetooth",
   "ArmSmmu4K",
-  "Adreno740",
   "AdrenoFirmware",
   "AdrenoPM4",
 ]
@@ -58,7 +57,6 @@ archives = [
 [kernel.embedded_components]
 SoftwareAES = "build-gop-legacy-display-27.py"
 RamBlock = "build-gop-legacy-display-27.py"
-Adreno740 = "build-gop-legacy-display-27.py"
 
 [device_tree]
 source = "device:dts/wuji.dts"

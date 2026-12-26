@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 QBT_REPO = "https://github.com/UniXNU/QcaBluetooth.git"
-QBT_COMMIT = "a47409377c4f150fa8a92e5c6199a1c9bb376e2b"
+QBT_COMMIT = "f61266ce4e54bafd0986f967201b0fcc77406f6f"
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPONENT = ROOT / ".cache/qca-bluetooth-wuji/QcaBluetooth"

@@ -250,7 +250,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib, json
+          import hashlib, json, shutil
           from pathlib import Path
           def sha256(p: Path) -> str:
               h = hashlib.sha256()
@@ -262,6 +262,15 @@ jobs:
           kernels = sorted(out_root.rglob("kernel.macho"))
           assert kernels, "kernel.macho not found under out/wuji/macos-27.3-26C5035r"
           kpath = kernels[0]
+          src_abi_dir = Path("drivers/Adreno740")
+          dst_abi_dir = kpath.parent.parent / "tree" / "drivers" / "Adreno740"
+          dst_abi_dir.parent.mkdir(parents=True, exist_ok=True)
+          if dst_abi_dir.is_symlink() or dst_abi_dir.is_file():
+              dst_abi_dir.unlink()
+          elif dst_abi_dir.is_dir():
+              shutil.rmtree(dst_abi_dir)
+          shutil.copytree(src_abi_dir, dst_abi_dir, symlinks=False)
+          print(f"Staged real Adreno740 ABI directory at {dst_abi_dir}")
           kj_path = kpath.with_suffix(".json")
           assert kj_path.is_file(), f"Missing {kj_path}"
           kj = json.loads(kj_path.read_text())
