@@ -209,17 +209,21 @@ jobs:
             echo "No existing Data seed found; generating first-install 30 GiB macOS 27.3 Data seed"
             DATA_UUID=$(grep -E '^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=' "$UNIXNU_DEVICE/configs/${{ inputs.defconfig }}" | cut -d'"' -f2)
             [ -n "$DATA_UUID" ] || { echo "::error::CONFIG_XNU_OWNER_DATA_VOLUME_UUID missing from defconfig"; exit 1; }
-            OS_DMG=$(python3 - <<'PY'
+            PYBIN="$(which python3)"
+            "$PYBIN" - <<'PY'
           import os, sys
+          from pathlib import Path
           sys.path.insert(0, 'scripts')
           from unixnu.cli import parser
           from unixnu.config import Context
           from unixnu.ipsw import Ipsw
-          ctx = Context(parser().parse_args(['defconfig', os.environ.get('DEFCONFIG', 'wuji_macos_defconfig'), '-D', os.environ['UNIXNU_DEVICE'], '--os', os.environ['UNIXNU_OS_PROFILE']]))
-          print(Ipsw(ctx).disk_image('OS'))
+          ctx = Context(parser().parse_args(['status', '-D', os.environ['UNIXNU_DEVICE'], '--os', os.environ['UNIXNU_OS_PROFILE']]))
+          dmg = Ipsw(ctx).disk_image('OS')
+          Path(os.environ['RUNNER_TEMP'], 'os_dmg.path').write_text(str(dmg) + '\n')
           PY
-            )
-            printf '{"name":"wuji","password":"wuji"}\n' | sudo python3 scripts/make-macos-data-seed.py "$OS_DMG" "$RUNNER_TEMP/data.dbr" --gib 30 --skip-setup --user-stdin --auto-login --volume-uuid "$DATA_UUID"
+            OS_DMG="$(cat "$RUNNER_TEMP/os_dmg.path")"
+            [ -f "$OS_DMG" ] || { echo "::error::OS DMG not found: $OS_DMG"; exit 1; }
+            printf '{"name":"wuji","password":"wuji"}\n' | sudo "$PYBIN" scripts/make-macos-data-seed.py "$OS_DMG" "$RUNNER_TEMP/data.dbr" --gib 30 --skip-setup --user-stdin --auto-login --volume-uuid "$DATA_UUID"
             sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/data.dbr"
             ls -lh "$RUNNER_TEMP/data.dbr"
             cp "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/$SEED_NAME"
