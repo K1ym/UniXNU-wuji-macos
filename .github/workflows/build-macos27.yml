@@ -78,6 +78,9 @@ jobs:
           if [[ "${{ inputs.steps }}" == *userdata* || "${{ inputs.steps }}" == *payload* ]]; then
             brew install blacktop/tap/ipsw
           fi
+          if [[ "${{ inputs.steps }}" == *payload* ]]; then
+            brew install glslang
+          fi
 
       - name: Report runner toolchain
         run: |
