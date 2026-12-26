@@ -118,9 +118,7 @@ jobs:
             drivers/DarwinBoot \
             drivers/GopFramebuffer \
             drivers/Adreno740 \
-            drivers/RamBlock \
-            drivers/QcaBluetooth \
-            drivers/Ath12kWifi
+            drivers/RamBlock
 
       - name: Checkout K1ym/NativeMetal-wuji (for payload)
         if: contains(inputs.steps, 'payload')
@@ -195,6 +193,7 @@ jobs:
         working-directory: UniXNU
         env:
           GH_TOKEN: ${{ secrets.ARTIFACTS_TOKEN }}
+          DEFCONFIG: ${{ inputs.defconfig }}
         run: |
           set -euo pipefail
           [ -n "${GH_TOKEN:-}" ] || { echo "::error::ARTIFACTS_TOKEN is required to cache/reuse the Data seed"; exit 1; }
