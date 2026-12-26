@@ -127,16 +127,18 @@ kernel_args = [
   "vc-text=1", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   "reclaim-bs=1", "cs-lazy=1", "boot-payload-release=1",
   "dk=0", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
-  "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0",
   "timebase-hz=24000000", "timebase-user=1", "acm_fastsim=1",
-  "rd=wujiufs0", "wuji_ufs_dma=1", "data-persist=2", "no-lc=1", "apfs-boot-shim=1",
+  "rd=wujiufs0", "wuji_ufs_dma=1", "offline-apfs-load=1", "data-persist=2", "no-lc=1", "apfs-boot-shim=1",
   "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=1",
-  "dpu-scanout=2", "dpu-vsync-irq=1", "vsync=120", "vsync-fixed=1",
+  "offline-mobile-graphics-load=1",
+  "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-phase=4",
+  "dpu-scanout=2", "dpu-vsync-irq=1", "dpu-vblank=1", "vsync=120", "vsync-fixed=1",
   "ca-triple-buffer=1", "fb-gpu=1", "fb-bgra=1", "fb-half=2",
   "gpu-addon=1", "wuji-gpu-auto=1", "pagani-gpu-speedbin=1", "pagani-gpu-acd=1",
   "pagani-gpu-dcvs-min=222", "pagani-gpu-ddr-floor=3", "ci-mps=0",
-  "wuji-psci-idle=1", "backlight=1", "battery=1", "wuji-haptics=1",
-  "vm_compression_limit=1048576", "usb=1", "wuji-diag-port=6278",
+  "wuji-psci-idle=1", "backlight=1", "battery=1", "wuji-wifi=3", "wuji-bt=0", "wuji-audio=2",
+  "vm_compression_limit=163840", "usb=1", "wuji-diag-port=6278",
 ]
 
 # Signed-text fixups for macOS 27.3 (26C5035r), matching UniXNU-sheng:
@@ -152,10 +154,14 @@ text_fixups = [
 ]
 
 [payload.runtime]
+tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
 gpu_addon = true
 gpu_backend = "native"
+data_seed_tool = "scripts/make-macos-data-seed.py"
+data_gib = 30
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 boot_shims = true
 skip_setup = true
 audio_tool = "scripts/build-wuji-audio-hal.py"

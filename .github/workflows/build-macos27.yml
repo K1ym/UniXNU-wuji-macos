@@ -12,7 +12,7 @@ on:
         options:
           - wuji_macos_defconfig
       steps:
-        description: "Build stages (comma-separated: kernel, or kernel,userdata,payload)"
+        description: "Build stages (comma-separated: kernel, payload, kernel,payload, or userdata)"
         default: "kernel"
         type: string
       xcode:
@@ -32,7 +32,7 @@ on:
         default: "https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
         type: string
       publish_tag:
-        description: "Optional tag to upload kernel.macho to PRIVATE K1ym/UniXNU-wuji-artifacts (empty = logs only)"
+        description: "Optional tag to upload artifacts to PRIVATE K1ym/UniXNU-wuji-artifacts Release (empty = logs only)"
         default: ""
         type: string
 
@@ -110,6 +110,18 @@ jobs:
           ref: ${{ inputs.unixnu_rev }}
           path: UniXNU
 
+      - name: Init required UniXNU submodules
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 \
+            drivers/DarwinBoot \
+            drivers/GopFramebuffer \
+            drivers/Adreno740 \
+            drivers/RamBlock \
+            drivers/QcaBluetooth \
+            drivers/Ath12kWifi
+
       - name: Checkout K1ym/NativeMetal-wuji (for payload)
         if: contains(inputs.steps, 'payload')
         uses: actions/checkout@v4
@@ -121,6 +133,8 @@ jobs:
       - name: Setup Rust toolchain (for payload / NativeMetal)
         if: contains(inputs.steps, 'payload')
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
 
       - name: Export NativeMetal directory (for payload)
         if: contains(inputs.steps, 'payload')
@@ -129,6 +143,7 @@ jobs:
           echo "UNIXNU_NATIVEMETAL_DIR=${{ github.workspace }}/NativeMetal" >> "$GITHUB_ENV"
 
       - name: Stage GPU firmware from private artifacts repo (optional)
+        if: contains(inputs.steps, 'kernel')
         env:
           GH_TOKEN: ${{ secrets.ARTIFACTS_TOKEN }}
         run: |
@@ -150,11 +165,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           ./unixnu defconfig "${{ inputs.defconfig }}" -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
-          ./unixnu fetch -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+          if [[ "${{ inputs.steps }}" == *kernel* || "${{ inputs.steps }}" == *payload* ]]; then
+            ./unixnu fetch -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+          fi
           ./unixnu status --json -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" | tee ../status-macos27.json
 
       - name: Build macOS 27.3 XNU kernel
+        if: contains(inputs.steps, 'kernel')
         working-directory: UniXNU
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -167,7 +186,53 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           ./unixnu build userdata -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Prepare or reuse macOS 27.3 Data seed (30 GiB, fixed UUID)
+        if: contains(inputs.steps, 'payload')
+        working-directory: UniXNU
+        env:
+          GH_TOKEN: ${{ secrets.ARTIFACTS_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "${GH_TOKEN:-}" ] || { echo "::error::ARTIFACTS_TOKEN is required to cache/reuse the Data seed"; exit 1; }
+          vis=$(gh api repos/K1ym/UniXNU-wuji-artifacts --jq .private)
+          [ "$vis" = "true" ] || { echo "::error::Target artifacts repo is NOT private!"; exit 1; }
+          SEED_NAME="wuji-macos27-data-30g.dbr"
+          SEED_TAG="macos27-seed"
+          if gh release view "$SEED_TAG" --repo K1ym/UniXNU-wuji-artifacts --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$SEED_NAME"; then
+            echo "Reusing existing private Data seed from $SEED_TAG/$SEED_NAME"
+            gh release download "$SEED_TAG" --repo K1ym/UniXNU-wuji-artifacts -p "$SEED_NAME" -D "$RUNNER_TEMP" --clobber
+            mv "$RUNNER_TEMP/$SEED_NAME" "$RUNNER_TEMP/data.dbr"
+          else
+            echo "No existing Data seed found; generating first-install 30 GiB macOS 27.3 Data seed"
+            DATA_UUID=$(grep -E '^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=' "$UNIXNU_DEVICE/configs/${{ inputs.defconfig }}" | cut -d'"' -f2)
+            [ -n "$DATA_UUID" ] || { echo "::error::CONFIG_XNU_OWNER_DATA_VOLUME_UUID missing from defconfig"; exit 1; }
+            OS_DMG=$(python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          from unixnu.ipsw import Ipsw
+          ctx = Context(parser().parse_args(['defconfig', os.environ.get('DEFCONFIG', 'wuji_macos_defconfig'), '-D', os.environ['UNIXNU_DEVICE'], '--os', os.environ['UNIXNU_OS_PROFILE']]))
+          print(Ipsw(ctx).disk_image('OS'))
+          PY
+            )
+            printf '{"name":"wuji","password":"wuji"}\n' | sudo python3 scripts/make-macos-data-seed.py "$OS_DMG" "$RUNNER_TEMP/data.dbr" --gib 30 --skip-setup --user-stdin --auto-login --volume-uuid "$DATA_UUID"
+            sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/data.dbr"
+            ls -lh "$RUNNER_TEMP/data.dbr"
+            cp "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/$SEED_NAME"
+            if gh release view "$SEED_TAG" --repo K1ym/UniXNU-wuji-artifacts >/dev/null 2>&1; then
+              gh release upload "$SEED_TAG" "$RUNNER_TEMP/$SEED_NAME" --repo K1ym/UniXNU-wuji-artifacts --clobber
+            else
+              gh release create "$SEED_TAG" "$RUNNER_TEMP/$SEED_NAME" --repo K1ym/UniXNU-wuji-artifacts --title "$SEED_TAG" --notes "Persistent macOS 27.3 (26C5035r) 30 GiB Data seed for Wuji (UUID ${DATA_UUID})."
+            fi
+            rm -f "$RUNNER_TEMP/$SEED_NAME"
+          fi
+          ls -lh "$RUNNER_TEMP/data.dbr"
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Build payload
         if: contains(inputs.steps, 'payload')
@@ -175,8 +240,70 @@ jobs:
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           GITHUB_TOKEN: ${{ github.token }}
+          NM_AIR_CHIP_ID: "a840"
         run: |
-          ./unixnu build payload -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" --skip-setup
+          set -euo pipefail
+          ./unixnu build payload -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" --data-ramdisk "$RUNNER_TEMP/data.dbr"
+          EXPECTED_NM_REV=$(git -C "${{ github.workspace }}/NativeMetal" rev-parse HEAD)
+          python3 - "$EXPECTED_NM_REV" <<'PY'
+          import json, sys
+          from pathlib import Path
+          expected_rev = sys.argv[1]
+          receipt_path = Path("build/native-metal-plugin-macos27/bundle-receipt.json")
+          assert receipt_path.is_file(), f"Missing {receipt_path}"
+          r = json.loads(receipt_path.read_text())
+          print("NativeMetal receipt:", json.dumps(r, indent=2))
+          assert r.get("m2v_runtime") is False, f"m2v_runtime != False: {r}"
+          assert r.get("turnip_runtime") is False, f"turnip_runtime != False: {r}"
+          assert r.get("driver_rev") == expected_rev, f"driver_rev {r.get('driver_rev')} != {expected_rev}"
+          assert r.get("air_cache_entries", 0) > 0, f"air_cache_entries must be > 0, got {r.get('air_cache_entries')}"
+          assert r.get("page_size") == 4096, f"page_size != 4096: {r.get('page_size')}"
+          payload_jsons = list(Path("out/wuji/macos-27.3-26C5035r").rglob("payload.json"))
+          assert payload_jsons, "payload.json not found"
+          pj = json.loads(payload_jsons[0].read_text())
+          kargs = pj.get("kernel_args", "")
+          print(f"payload.json kernel_args ({len(kargs)} B): {kargs}")
+          assert len(kargs) < 1000, f"kernel_args too long: {len(kargs)}"
+          assert "data-reset" not in kargs, "FORBIDDEN data-reset in kernel_args"
+          PY
+
+      - name: Collect sanitized build logs (no binaries)
+        if: always()
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          python3 - <<'PY'
+          import os, re, shutil
+          from pathlib import Path
+          target = Path(os.environ['RUNNER_TEMP']) / 'public-logs'
+          shutil.rmtree(target, ignore_errors=True)
+          target.mkdir(parents=True)
+          secret = os.environ.get('UNIXNU_UNIQUE_CHIP_ID', '')
+          def sanitize(text: str) -> str:
+              if secret:
+                  text = text.replace(secret, '***')
+              return re.sub(r'https?://[^\s"\x27]*[?&](?:token|sig|signature|key|X-Amz-Signature)=[^\s"\x27]*', '***', text, flags=re.I)
+          count = 0
+          out_root = Path('UniXNU/out/wuji/macos-27.3-26C5035r')
+          if out_root.is_dir():
+              for path in sorted(out_root.rglob('*.log')):
+                  data = path.read_bytes()
+                  if b'\0' in data:
+                      continue
+                  text = sanitize(data.decode('utf-8', 'replace'))
+                  (target / str(path.relative_to(out_root)).replace('/', '__')).write_text(text)
+                  count += 1
+              for pat in ('payload.json', 'userdata-root.json', 'kernel.json', 'inputs.json', 'build-report.json'):
+                  for p in sorted(out_root.rglob(pat)):
+                      text = sanitize(p.read_text(errors='replace'))
+                      (target / str(p.relative_to(out_root)).replace('/', '__')).write_text(text)
+          if Path('status-macos27.json').is_file():
+              (target / 'status-macos27.json').write_text(sanitize(Path('status-macos27.json').read_text(errors='replace')))
+          rc = Path('UniXNU/build/native-metal-plugin-macos27/bundle-receipt.json')
+          if rc.is_file():
+              (target / 'bundle-receipt.json').write_text(sanitize(rc.read_text(errors='replace')))
+          print(f'Staged {count} sanitized logs')
+          PY
 
       - name: Upload sanitized build logs (no binaries)
         if: always()
@@ -184,9 +311,8 @@ jobs:
         with:
           name: wuji-macos27-logs-${{ github.run_id }}
           if-no-files-found: ignore
-          path: |
-            status-macos27.json
-            UniXNU/out/wuji/macos-27.3-26C5035r/*/logs/*.log
+          path: ${{ runner.temp }}/public-logs/*
+          retention-days: 7
 
       - name: Publish artifacts to PRIVATE K1ym/UniXNU-wuji-artifacts Release
         if: inputs.publish_tag != ''
@@ -200,19 +326,65 @@ jobs:
           dev_sha=$(git -C "$UNIXNU_DEVICE" rev-parse --short HEAD)
           STAGE="$RUNNER_TEMP/wuji-macos27-stage"
           rm -rf "$STAGE" && mkdir -p "$STAGE"
-          kpath=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "kernel.macho" | head -n 1)
-          [ -f "$kpath" ] || { echo "::error::kernel.macho not found"; exit 1; }
-          cp -a "$kpath" "$STAGE/"
-          ppath=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "payload.img" 2>/dev/null | head -n 1 || true)
-          [ -n "$ppath" ] && cp -a "$ppath" "$STAGE/"
-          bpath=$(find UniXNU/out UniXNU/build -maxdepth 4 -name "NativeAdrenoMetal.bundle" 2>/dev/null | head -n 1 || true)
-          [ -n "$bpath" ] && cp -a "$bpath" "$STAGE/"
-          ls -lh "$STAGE"
-          zipname="wuji-macos27-${TAG}.tar.zst"
-          tar --zstd -cf "$RUNNER_TEMP/$zipname" -C "$STAGE" .
-          notes="macOS 27.3 build ${TAG} (K1ym/UniXNU-wuji-macos ${dev_sha}, UniXNU ${{ inputs.unixnu_rev }}, NativeMetal ${{ inputs.nativemetal_rev }}, ${{ inputs.defconfig }})."
-          if gh release view "$TAG" --repo K1ym/UniXNU-wuji-artifacts >/dev/null 2>&1; then
-            gh release upload "$TAG" "$RUNNER_TEMP/$zipname" --repo K1ym/UniXNU-wuji-artifacts --clobber
-          else
-            gh release create "$TAG" "$RUNNER_TEMP/$zipname" --repo K1ym/UniXNU-wuji-artifacts --title "$TAG" --notes "$notes"
+
+          if [[ "${{ inputs.steps }}" == *userdata* ]]; then
+            UPATH=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "userdata-root.img" | head -n 1)
+            UJSON=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "userdata-root.json" | head -n 1)
+            [ -f "$UPATH" ] || { echo "::error::userdata-root.img not found"; exit 1; }
+            [ -f "$UJSON" ] || { echo "::error::userdata-root.json not found"; exit 1; }
+            cp -a "$UJSON" "$STAGE/userdata-root.json"
+            (cd "$(dirname "$UPATH")" && shasum -a 256 "$(basename "$UPATH")") > "$STAGE/userdata-root.img.sha256"
+            zstd -T0 -3 -c "$UPATH" | split -b 1800m - "$STAGE/userdata-root.img.zst.part-"
+            rm -f "$UPATH"
+            (cd "$STAGE" && shasum -a 256 userdata-root.img.zst.part-* > SHA256SUMS.parts)
+            ls -lh "$STAGE"
+            notes="macOS 27.3 (26C5035r) SHNGROOT userdata ${TAG} (K1ym/UniXNU-wuji-macos ${dev_sha}, UniXNU ${{ inputs.unixnu_rev }})."
+            if gh release view "$TAG" --repo K1ym/UniXNU-wuji-artifacts >/dev/null 2>&1; then
+              gh release upload "$TAG" "$STAGE"/* --repo K1ym/UniXNU-wuji-artifacts --clobber
+            else
+              gh release create "$TAG" "$STAGE"/* --repo K1ym/UniXNU-wuji-artifacts --title "$TAG" --notes "$notes"
+            fi
           fi
+
+          if [[ "${{ inputs.steps }}" == *kernel* || "${{ inputs.steps }}" == *payload* ]]; then
+            rm -rf "$STAGE" && mkdir -p "$STAGE"
+            kpath=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "kernel.macho" 2>/dev/null | head -n 1 || true)
+            if [ -n "$kpath" ]; then
+              cp -a "$kpath" "$STAGE/"
+              kj="$(dirname "$kpath")/kernel.json"
+              [ -f "$kj" ] && cp -a "$kj" "$STAGE/"
+            fi
+            ppath=$(find UniXNU/out/wuji/macos-27.3-26C5035r -name "payload.img" 2>/dev/null | head -n 1 || true)
+            if [ -n "$ppath" ]; then
+              cp -a "$ppath" "$STAGE/"
+              pj="$(dirname "$ppath")/payload.json"
+              [ -f "$pj" ] && cp -a "$pj" "$STAGE/"
+            fi
+            rdir=$(find UniXNU/out/wuji/macos-27.3-26C5035r -type d -name "runtime" 2>/dev/null | head -n 1 || true)
+            if [ -n "$rdir" ]; then
+              [ -f "$rdir/inputs.json" ] && cp -a "$rdir/inputs.json" "$STAGE/runtime-inputs.json"
+              for rf in "$rdir"/*trust*.bundle "$rdir"/*addon*.bin; do
+                [ -f "$rf" ] && cp -a "$rf" "$STAGE/"
+              done
+            fi
+            [ -f "$RUNNER_TEMP/data.dbr" ] && cp -a "$RUNNER_TEMP/data.dbr" "$STAGE/data.dbr"
+            rc="UniXNU/build/native-metal-plugin-macos27/bundle-receipt.json"
+            [ -f "$rc" ] && cp -a "$rc" "$STAGE/bundle-receipt.json"
+            bpath=$(find UniXNU/out UniXNU/build -maxdepth 4 -name "NativeAdrenoMetal.bundle" 2>/dev/null | head -n 1 || true)
+            [ -n "$bpath" ] && cp -a "$bpath" "$STAGE/"
+            (cd "$STAGE" && find . -maxdepth 2 -type f | sort | xargs shasum -a 256 > SHA256SUMS)
+            ls -lh "$STAGE"
+            zipname="wuji-macos27-${TAG}.tar.zst"
+            tar --zstd -cf "$RUNNER_TEMP/$zipname" -C "$STAGE" .
+            notes="macOS 27.3 build ${TAG} (K1ym/UniXNU-wuji-macos ${dev_sha}, UniXNU ${{ inputs.unixnu_rev }}, NativeMetal ${{ inputs.nativemetal_rev }}, ${{ inputs.defconfig }})."
+            if gh release view "$TAG" --repo K1ym/UniXNU-wuji-artifacts >/dev/null 2>&1; then
+              gh release upload "$TAG" "$RUNNER_TEMP/$zipname" --repo K1ym/UniXNU-wuji-artifacts --clobber
+            else
+              gh release create "$TAG" "$RUNNER_TEMP/$zipname" --repo K1ym/UniXNU-wuji-artifacts --title "$TAG" --notes "$notes"
+            fi
+          fi
+
+      - name: Remove proprietary inputs
+        if: always()
+        run: |
+          rm -rf UniXNU/out/ipsw UniXNU/out/feeds device/.cache/firmware "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/wuji-macos27-stage" "$RUNNER_TEMP/wuji-macos27-"*.tar.zst

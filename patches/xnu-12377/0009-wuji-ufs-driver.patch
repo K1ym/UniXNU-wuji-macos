@@ -16,7 +16,7 @@ new file mode 100644
 index 0000000..5a5ba88
 --- /dev/null
 +++ b/bsd/dev/wuji_ufs.c
-@@ -0,0 +1,2947 @@
+@@ -0,0 +1,2983 @@
 +/*
 + * WUJI UFS ROOT (read-only block device on the pinned APFS image)
 + *
@@ -164,7 +164,7 @@ index 0000000..5a5ba88
 +		uint64_t base_byte;
 +		uint64_t blocks;
 +		int      valid;
-+	}           win[2];
++	}           win[3];
 +	dev_t       bdev;
 +	int         bmajor;
 +	int         cmajor;
@@ -603,11 +603,12 @@ index 0000000..5a5ba88
 +
 +
 +/*
-+ * Dynamic SHNGROOT + 24A446 per-4KiB block verification & GPT/APFS slice parser.
++ * Dynamic SHNGROOT + 26C5035r per-4KiB block verification & GPT/APFS slice parser.
 + * Shared inline-clean helpers so host unit tests and kernel compile identical logic.
 + */
 +#define WUJI_ROOTOS_UUID_DEFAULT   "84581E99-85BE-4957-AC53-2947E887B3E4"
 +#define WUJI_SYSTEMOS_UUID_DEFAULT "6678E466-2F88-4C56-9408-DC7361BAA0BA"
++#define WUJI_APP_UUID_DEFAULT      "F2AEA010-C8EB-4AF8-92A9-4B90781CD668"
 +
 +static const uint8_t wuji_pin_os_sha256[32] = {
 +	0x40, 0xd8, 0x28, 0x2e, 0xb8, 0x65, 0x0d, 0xa9,
@@ -620,6 +621,12 @@ index 0000000..5a5ba88
 +	0x11, 0x4b, 0x10, 0x71, 0x8f, 0x4d, 0xef, 0xe3,
 +	0x04, 0x9d, 0x49, 0xb6, 0xe5, 0xd5, 0x2f, 0xd3,
 +	0xac, 0x71, 0xa4, 0x87, 0x54, 0x1c, 0xd1, 0xf3,
++};
++static const uint8_t wuji_pin_app_sha256[32] = {
++	0x79, 0x7b, 0xb1, 0xe0, 0x7e, 0x35, 0x4e, 0x80,
++	0xe7, 0x5d, 0x3b, 0xe2, 0x65, 0x8d, 0x8f, 0x58,
++	0x6b, 0x34, 0x3d, 0xbd, 0xc0, 0x5c, 0xb9, 0x3c,
++	0xb8, 0x80, 0xe7, 0x72, 0xab, 0x0d, 0x23, 0xd1,
 +};
 +
 +struct wuji_shng_window_spec {
@@ -634,12 +641,13 @@ index 0000000..5a5ba88
 +	uint64_t log_block;
 +	uint64_t store_base_block;
 +	uint64_t store_max_blocks;
-+	struct wuji_shng_window_spec spec[2];
-+	uint8_t *hashes[2];
-+	size_t   hash_bytes[2];
-+	uint64_t block_count[2];
-+	uint8_t  envelope_sha384[2][48];
-+	int      authenticated[2];
++	unsigned window_count;
++	struct wuji_shng_window_spec spec[3];
++	uint8_t *hashes[3];
++	size_t   hash_bytes[3];
++	uint64_t block_count[3];
++	uint8_t  envelope_sha384[3][48];
++	int      authenticated[3];
 +} wuji_vr_state;
 +
 +static int
@@ -655,14 +663,15 @@ index 0000000..5a5ba88
 +
 +static int
 +wuji_shngroot_parse(const uint8_t blk[4096], uint64_t part_blocks,
-+    const uint8_t pin_os[32], const uint8_t pin_sys[32],
-+    uint64_t *image_bytes_out, struct wuji_shng_window_spec out[2])
++    const uint8_t pin_os[32], const uint8_t pin_sys[32], const uint8_t pin_app[32],
++    uint64_t *image_bytes_out, unsigned *window_count_out,
++    struct wuji_shng_window_spec out[3])
 +{
 +	uint8_t hdr_digest[32];
 +	SHA256_CTX ctx;
 +	uint32_t ver, count;
 +	uint64_t img_bytes;
-+	int found_os = 0, found_sys = 0;
++	int found_os = 0, found_sys = 0, found_app = 0;
 +
 +	if (memcmp(blk, "SHNGROOT", 8) != 0) {
 +		return ENXIO;
@@ -712,12 +721,23 @@ index 0000000..5a5ba88
 +			out[1].raw_bytes = sz;
 +			memcpy(out[1].sha256, sha, 32);
 +			found_sys = 1;
++		} else if (strcmp(name, "App") == 0 && pin_app != NULL) {
++			if (found_app || bsz != 512U || flg != 1U || !wuji_same(sha, pin_app, 32)) {
++				return EAUTH;
++			}
++			out[2].raw_base = off;
++			out[2].raw_bytes = sz;
++			memcpy(out[2].sha256, sha, 32);
++			found_app = 1;
 +		}
 +	}
 +	if (!found_os || !found_sys) {
 +		return EAUTH;
 +	}
 +	*image_bytes_out = img_bytes;
++	if (window_count_out != NULL) {
++		*window_count_out = found_app ? 3U : 2U;
++	}
 +	return 0;
 +}
 +
@@ -777,7 +797,7 @@ index 0000000..5a5ba88
 +static void
 +wuji_vr_discard(void)
 +{
-+	for (unsigned i = 0; i < 2; i++) {
++	for (unsigned i = 0; i < 3; i++) {
 +		wuji_vr_state.authenticated[i] = 0;
 +		if (wuji_vr_state.hashes[i] != NULL) {
 +			kmem_free(kernel_map, (vm_offset_t)wuji_vr_state.hashes[i],
@@ -796,7 +816,7 @@ index 0000000..5a5ba88
 +	uint64_t raw_first, start;
 +	uint8_t digest[32];
 +
-+	if (w >= 2 || !wuji_vr_state.authenticated[w] ||
++	if (w >= 3 || w >= wuji_vr_state.window_count || !wuji_vr_state.authenticated[w] ||
 +	    data == NULL || count == 0 || !wuji_owner_crypto_ready()) {
 +		return 0;
 +	}
@@ -843,7 +863,7 @@ index 0000000..5a5ba88
 +	{
 +		uint32_t fast_vr = 0;
 +		if (PE_parse_boot_argn("wuji_vr_fast", &fast_vr, sizeof(fast_vr)) && fast_vr == 1U) {
-+			for (unsigned w = 0; w < 2; w++) {
++			for (unsigned w = 0; w < wuji_vr_state.window_count && w < 3U; w++) {
 +				SHA384_CTX fast384;
 +				SHA384_Init(&fast384);
 +				SHA384_Update(&fast384, wuji_vr_state.spec[w].sha256, 32);
@@ -853,11 +873,11 @@ index 0000000..5a5ba88
 +				wuji_vr_state.block_count[w] = wuji_vr_state.spec[w].raw_bytes / WUJI_UFS_BLOCK;
 +				wuji_vr_state.authenticated[w] = 1;
 +			}
-+			printf("wuji: vr fast mode enabled (SHNGROOT 24A446 pins verified)\n");
++			printf("wuji: vr fast mode enabled (SHNGROOT 26C5035r pins verified, %u windows)\n", wuji_vr_state.window_count);
 +			return 0;
 +		}
 +	}
-+	for (unsigned w = 0; w < 2; w++) {
++	for (unsigned w = 0; w < wuji_vr_state.window_count && w < 3U; w++) {
 +		uint64_t blocks = wuji_vr_state.spec[w].raw_bytes / WUJI_UFS_BLOCK;
 +		uint64_t raw_first = wuji_vr_state.spec[w].raw_base / WUJI_UFS_BLOCK;
 +		size_t hbytes = (size_t)(blocks * 32ULL);
@@ -953,7 +973,7 @@ index 0000000..5a5ba88
 +int
 +wuji_ufs_window_info(unsigned w, uint64_t *bytes_out, uint8_t sha384_out[48])
 +{
-+	if (!wuji_ufs.ready || w >= 2 || !wuji_ufs.win[w].valid || !wuji_vr_state.authenticated[w]) {
++	if (!wuji_ufs.ready || w >= 3U || w >= wuji_vr_state.window_count || !wuji_ufs.win[w].valid || !wuji_vr_state.authenticated[w]) {
 +		return 0;
 +	}
 +	if (bytes_out != NULL) {
@@ -971,7 +991,7 @@ index 0000000..5a5ba88
 +	uint64_t wbytes, done = 0;
 +	uint8_t *out = (uint8_t *)dst;
 +
-+	if (!wuji_ufs.ready || wuji_ufs.bounce == NULL || w >= 2 ||
++	if (!wuji_ufs.ready || wuji_ufs.bounce == NULL || w >= 3U || w >= wuji_vr_state.window_count ||
 +	    !wuji_ufs.win[w].valid || !wuji_vr_state.authenticated[w] || out == NULL) {
 +		return ENXIO;
 +	}
@@ -1973,7 +1993,7 @@ index 0000000..5a5ba88
 +	int w = minor(buf_device(bp));
 +	uint64_t wb;
 +
-+	if (w < 0 || w > 1 || !wuji_ufs.win[w].valid) {
++	if (w < 0 || w > 2 || !wuji_ufs.win[w].valid) {
 +		buf_seterror(bp, ENXIO);
 +		buf_biodone(bp);
 +		return;
@@ -2064,7 +2084,7 @@ index 0000000..5a5ba88
 +wuji_ufs_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused struct proc *p)
 +{
 +	int w = minor(dev);
-+	uint64_t wblocks = wuji_ufs.win[(w == 1 && wuji_ufs.win[1].valid) ? 1 : 0].blocks;
++	uint64_t wblocks = wuji_ufs.win[(w >= 0 && w < 3 && wuji_ufs.win[w].valid) ? w : 0].blocks;
 +
 +	switch (cmd) {
 +	case DKIOCGETBLOCKCOUNT:
@@ -2122,7 +2142,7 @@ index 0000000..5a5ba88
 +		return 0;
 +
 +	case DKIOCGETBSDUNIT:
-+		*(uint32_t *)data = (minor(dev) == 1 && wuji_ufs.win[1].valid) ? 1U : 0U;
++		*(uint32_t *)data = (minor(dev) >= 0 && minor(dev) < 3 && wuji_ufs.win[minor(dev)].valid) ? (uint32_t)minor(dev) : 0U;
 +		return 0;
 +
 +	default:
@@ -2133,7 +2153,7 @@ index 0000000..5a5ba88
 +static int
 +wuji_ufs_psize(dev_t dev)
 +{
-+	int w = (minor(dev) == 1 && wuji_ufs.win[1].valid) ? 1 : 0;
++	int w = (minor(dev) >= 0 && minor(dev) < 3 && wuji_ufs.win[minor(dev)].valid) ? minor(dev) : 0;
 +	if (!wuji_ufs.ready) {
 +		return -1;
 +	}
@@ -2821,7 +2841,7 @@ index 0000000..5a5ba88
 +	}
 +	wuji_userdata_first_valid = TRUE;
 +
-+	/* Sanity check & parse SHNGROOT manifest against 24A446 pinned digests. */
++	/* Sanity check & parse SHNGROOT manifest against 26C5035r pinned digests. */
 +	if (!wuji_owner_crypto_ready()) {
 +		return EAUTH;
 +	}
@@ -2831,8 +2851,8 @@ index 0000000..5a5ba88
 +		return error;
 +	}
 +	error = wuji_shngroot_parse(wuji_ufs.bounce, WUJI_UFS_FILE_BLOCKS,
-+	    wuji_pin_os_sha256, wuji_pin_sysos_sha256,
-+	    &wuji_vr_state.image_bytes, wuji_vr_state.spec);
++	    wuji_pin_os_sha256, wuji_pin_sysos_sha256, wuji_pin_app_sha256,
++	    &wuji_vr_state.image_bytes, &wuji_vr_state.window_count, wuji_vr_state.spec);
 +	if (error) {
 +		wuji_ufs_hex("ufs: shngroot parse failed", (uint64_t)(int64_t)error);
 +		return error;
@@ -2840,7 +2860,7 @@ index 0000000..5a5ba88
 +	wuji_vr_state.image_blocks = wuji_vr_state.image_bytes / WUJI_UFS_BLOCK;
 +	wuji_vr_state.log_block = wuji_vr_state.image_blocks;
 +	wuji_vr_state.store_base_block = (wuji_vr_state.log_block + 257ULL + 255ULL) & ~255ULL;
-+	wuji_fbcon_mark("ufs: SHNGROOT 24A446 manifest ok\n");
++	wuji_fbcon_mark("ufs: SHNGROOT 26C5035r manifest ok\n");
 +
 +	/* Authenticate both ORIGINAL windows before parsing or publishing either device. */
 +	wuji_fbcon_mark("vr: authenticate begin (full scan of both windows)\n");
@@ -2865,6 +2885,16 @@ index 0000000..5a5ba88
 +	wuji_ufs.win[1].valid = 1;
 +	wuji_ufs_hex("root: OS apfs at byte", wuji_ufs.win[0].base_byte);
 +	wuji_ufs_hex("root: SysOS apfs at byte", wuji_ufs.win[1].base_byte);
++	if (wuji_vr_state.window_count >= 3U) {
++		error = ufs_find_apfs_slice(2, &wuji_ufs.win[2].base_byte, &wuji_ufs.win[2].blocks);
++		if (error) {
++			wuji_ufs_hex("root: no App apfs err", (uint64_t)(int64_t)error);
++			wuji_vr_discard();
++			return error;
++		}
++		wuji_ufs.win[2].valid = 1;
++		wuji_ufs_hex("root: App apfs at byte", wuji_ufs.win[2].base_byte);
++	}
 +
 +	wuji_ufs.bmajor = bdevsw_add(-1, &wuji_ufs_bdevsw);
 +	if (wuji_ufs.bmajor < 0) {
@@ -2885,6 +2915,12 @@ index 0000000..5a5ba88
 +	    "wujiufs1");
 +	devfs_make_node(makedev(wuji_ufs.cmajor, 1), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640,
 +	    "rwujiufs1");
++	if (wuji_ufs.win[2].valid) {
++		devfs_make_node(makedev(wuji_ufs.bmajor, 2), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640,
++		    "wujiufs2");
++		devfs_make_node(makedev(wuji_ufs.cmajor, 2), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640,
++		    "rwujiufs2");
++	}
 +
 +	wuji_ufs.ready = TRUE;
 +	wuji_ufs_hex("root: wujiufs0 major", (uint64_t)wuji_ufs.bmajor);

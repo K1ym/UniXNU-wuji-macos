@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // WUJI (SM8850 / TB324ZC): IOBlockStorageDevice bridge for authenticated SHNGROOT UFS windows
-// (window 0 = OS, window 1 = SystemOS) so com.apple.filesystems.apfs discovers real IOMedia
+// (window 0 = OS, window 1 = SystemOS, optional window 2 = App) so com.apple.filesystems.apfs discovers real IOMedia
 // nodes in IORegistry and mounts both sealed volumes natively.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBSD.h>
@@ -33,6 +33,7 @@ namespace {
 
 constexpr const char *kWujiOsUuid    = "84581E99-85BE-4957-AC53-2947E887B3E4";
 constexpr const char *kWujiSysOsUuid = "6678E466-2F88-4C56-9408-DC7361BAA0BA";
+constexpr const char *kWujiAppUuid   = "F2AEA010-C8EB-4AF8-92A9-4B90781CD668";
 constexpr uint32_t    kStageBytes    = 128U * 1024U;
 
 bool
@@ -97,7 +98,8 @@ public:
 	UInt32   doGetFormatCapacities(UInt64 *, UInt32) const override { return 0; }
 	char    *getVendorString() override { return const_cast<char *>("Wuji"); }
 	char    *getProductString() override {
-		return const_cast<char *>(windowIndex == 0U ? "Verified UFS OS" : "Verified UFS SystemOS");
+		return const_cast<char *>(windowIndex == 0U ? "Verified UFS OS" :
+		    (windowIndex == 1U ? "Verified UFS SystemOS" : "Verified UFS App"));
 	}
 	char    *getRevisionString() override { return const_cast<char *>("1.0"); }
 	char    *getAdditionalDeviceInfoString() override { return const_cast<char *>("SM8850 pinned UFS read-only"); }
@@ -146,7 +148,8 @@ WujiUfsBlockDevice::authenticatesVolume(const char *uuid, uint8_t *digestOut) co
 		return false;
 	}
 	const char *expected = (windowIndex == 0U) ? kWujiOsUuid :
-	                       (windowIndex == 1U ? kWujiSysOsUuid : nullptr);
+	                       (windowIndex == 1U ? kWujiSysOsUuid :
+	                       (windowIndex == 2U ? kWujiAppUuid : nullptr));
 	if (!expected || !uuidEqFold(uuid, expected)) {
 		return false;
 	}
@@ -247,7 +250,7 @@ WujiUfsBlockDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, U
 
 namespace {
 
-WujiUfsBlockDevice *gDevices[2] = { nullptr, nullptr };
+WujiUfsBlockDevice *gDevices[3] = { nullptr, nullptr, nullptr };
 
 int
 verifiedVolumeQuery(dev_t device, const char *expectedUuid, uint8_t *manifestDigest)
@@ -407,8 +410,11 @@ wuji_ufs_block_create_devices(void)
 		IOLog("wuji: WujiUfsBlockDevice missing IOPlatformExpert\n");
 		return ENXIO;
 	}
-	for (unsigned w = 0; w < 2U; ++w) {
+	for (unsigned w = 0; w < 3U; ++w) {
 		if (gDevices[w]) {
+			continue;
+		}
+		if (w == 2U && !wuji_ufs_window_info(2U, nullptr, nullptr)) {
 			continue;
 		}
 		WujiUfsBlockDevice *dev = new WujiUfsBlockDevice;
@@ -425,6 +431,10 @@ wuji_ufs_block_create_devices(void)
 				dev->detach(platform);
 			}
 			dev->release();
+			if (w == 2U) {
+				IOLog("wuji: optional App cryptex window unavailable; continuing\n");
+				continue;
+			}
 			return ENXIO;
 		}
 		gDevices[w] = dev;
