@@ -27,3 +27,8 @@
 0040-wuji-sysextd-not-copied.patch
 0041-oppo-read-failure-leaves-no-page.patch
 0042-wuji-ufs-support-msgbuf-and-builtin-args.patch
+0043-wuji-48-bootstrap-pages.patch
+0044-wuji-large-ram-kmem.patch
+0045-wuji-pager-peek-interrupted.patch
+0046-oppo-changed-text-pages.patch
+0047-wuji-heap-below-image.patch

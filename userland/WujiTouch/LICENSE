@@ -1,0 +1,34 @@
+BSD-2-Clause-Patent License (Default — Scripts, Docs, Board/Drivers & Companion Tools)
+
+Copyright (c) 2026 OPPO Pad Mini (OPD2515) Native macOS Port Contributors
+
+Unless otherwise indicated by an SPDX-License-Identifier header or noted in
+NOTICE, files in this repository are licensed under BSD-2-Clause-Patent:
+
+  - `board/opd2515/package/qcom_iris/` contains 25 files derived from the Linux
+    kernel Qualcomm Iris video driver, licensed under `GPL-2.0-only` (full text
+    in `LICENSES/GPL-2.0-only.txt`). Check each file's SPDX header for exact terms.
+  - Upstream sources fetched at build time (UniXNU, XNU/IOKit/corecrypto, EDK2,
+    AdrenoMetal, etc.) remain under their respective upstream licenses.
+  - Proprietary Qualcomm/OPPO firmware blobs and Apple OS binaries are NOT
+    distributed in `board/`, `tools/`, `tests/`, or `scripts/`. See `NOTICE`.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+DISCLAIMER & TRADEMARK NOTICE:
+- This is an independent community hardware bring-up and research project.
+  It is NOT affiliated with, endorsed by, or sponsored by Apple Inc., OPPO
+  Mobile Telecommunications Corp., or Qualcomm Technologies, Inc.
+- macOS, iPadOS, AirDrop, Retina, and Liquid Glass are trademarks of Apple Inc.
+- OPPO and OPPO Pad are trademarks of Guangdong OPPO Mobile Telecommunications Corp.
+- Snapdragon and Adreno are trademarks of Qualcomm Technologies, Inc.
+- All tools and boot instructions are provided "AS IS", WITHOUT WARRANTY OF
+  ANY KIND. You assume full responsibility for backing up your device before
+  unlocking the bootloader or modifying partitions.

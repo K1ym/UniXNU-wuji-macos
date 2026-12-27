@@ -43,10 +43,16 @@ extern "C" {
 #define WUJI_HID_REPORT_TOUCH    1U
 #define WUJI_HID_REPORT_BUTTONS  2U
 #define WUJI_HID_REPORT_KEYBOARD 3U
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+#define WUJI_HID_TOUCH_SLOT_LEN  6U   /* 1B flags (TipSwitch|TouchValid) + 1B id + 2B x + 2B y */
+#define WUJI_HID_TOUCH_CNT_OFF   61U  /* 1B ID + 10 * 6B */
+#define WUJI_HID_TOUCH_RPT_LEN   62U  /* 1B ID + 10 * 6B + 1B contact_count */
+#else
 #define WUJI_HID_TOUCH_SLOT_LEN  8U   /* 1B flags + 1B id + 2B x + 2B y + 1B width + 1B height */
 #define WUJI_HID_TOUCH_CNT_OFF   81U  /* 1B ID + 10 * 8B */
 #define WUJI_HID_TOUCH_TIME_OFF  82U  /* 2B scan_time (100 us units) */
 #define WUJI_HID_TOUCH_RPT_LEN   84U  /* 1B ID + 10*8B + 1B count + 2B scan_time */
+#endif
 #define WUJI_HID_BUTTON_RPT_LEN  2U   /* 1B ID + 1B bitmask (Power, Vol+, Vol-, AC Home) */
 
 #define WUJI_BTN_POWER           (1U << 0)
@@ -87,11 +93,11 @@ struct wuji_goodix_version {
 /* r41 THP4 calibration & anti-ghost constants (tuned to 101 KB COM4 live data: idle_maxd=22..42, finger pkd=474) */
 #define WUJI_THP_WARMUP_SKIP      64U
 #define WUJI_THP_BASE_AVG_FRAMES  32U
-#define WUJI_THP_PRESS_PEAK          175   /* 2-frame confirm band: 175..224 */
-#define WUJI_THP_RELEASE_PEAK        90    /* clean hysteresis exit threshold */
-#define WUJI_THP_INSTANT_PEAK        225   /* 1-frame instant confirm threshold */
+#define WUJI_THP_PRESS_PEAK          175   /* 2-frame confirm band: 175..189 */
+#define WUJI_THP_RELEASE_PEAK        115   /* clean hysteresis exit threshold */
+#define WUJI_THP_INSTANT_PEAK        190   /* 1-frame instant confirm threshold */
 #define WUJI_THP_PRESS_SUM3X3        270
-#define WUJI_THP_RELEASE_SUM3X3      140
+#define WUJI_THP_RELEASE_SUM3X3      170
 #define WUJI_THP_CONFIRM_FRAMES      2U    /* frames required for peak in press..instant-1 */
 #define WUJI_THP_BEZEL_MARGIN        2U    /* outer 2 cells: r<=1, r>=rows-2, c<=1, c>=cols-2 */
 #define WUJI_THP_BEZEL_PRESS_PEAK    240
@@ -177,6 +183,7 @@ struct wuji_thp_slot {
 	uint16_t anchor_y;     /* stuck-slot stationary anchor Y */
 	uint16_t still_frames;
 	uint16_t weight;       /* peak net diff */
+	uint16_t peak_max;     /* max peak net diff seen during this contact (lift-off decay freeze) */
 	int32_t  filt_x_q16;   /* One-Euro filtered X (subpx in Q16.16) */
 	int32_t  filt_y_q16;   /* One-Euro filtered Y (subpx in Q16.16) */
 	int32_t  dx_filt_q16;  /* One-Euro filtered dX/dt (subpx/s in Q16.16) */

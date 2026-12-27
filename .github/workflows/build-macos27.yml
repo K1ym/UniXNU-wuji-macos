@@ -287,6 +287,65 @@ jobs:
               print(f"kernel.json already carries adreno_abi_sha256={kj['adreno_abi_sha256']}")
           PY
           ./unixnu build payload -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE" --data-ramdisk "$RUNNER_TEMP/data.dbr"
+
+          # Stage WujiTouch.app + Display Override + autologin/awake into gpuaddon & owner-trust.bundle
+          ORIG_ADDON=$(find out/wuji/macos-27.3-26C5035r -path '*/runtime/gpuaddon.bin' | head -n 1)
+          ORIG_TRUST=$(find out/wuji/macos-27.3-26C5035r -path '*/runtime/owner-trust.bundle' | head -n 1)
+          [ -f "$ORIG_ADDON" ] || { echo "::error::runtime/gpuaddon.bin not found"; exit 1; }
+          [ -f "$ORIG_TRUST" ] || { echo "::error::runtime/owner-trust.bundle not found"; exit 1; }
+
+          bash "$UNIXNU_DEVICE/scripts/build-wuji-touch-macos.sh" "$RUNNER_TEMP/wujitouch-out"
+          WUJITOUCH_CDHASH=$(cat "$RUNNER_TEMP/wujitouch-out/cdhash.txt")
+          python3 scripts/make-macos-autologin-addon.py "$RUNNER_TEMP/autologin-addon.bin" --user wuji
+
+          OVERLAY="$RUNNER_TEMP/wuji-overlay"
+          rm -rf "$OVERLAY"
+          mkdir -p "$OVERLAY/Applications" "$OVERLAY/Library/LaunchAgents"             "$OVERLAY/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
+          cp -R "$RUNNER_TEMP/wujitouch-out/WujiTouch.app" "$OVERLAY/Applications/"
+          cp "$UNIXNU_DEVICE/userland/WujiTouch/org.unixnu.wuji-touch.plist" "$OVERLAY/Library/LaunchAgents/"
+          cp "$UNIXNU_DEVICE/userland/WujiTouch/org.unixnu.wuji-touch-login.plist" "$OVERLAY/Library/LaunchAgents/"
+          cp "$UNIXNU_DEVICE/userland/display/override.plist"             "$OVERLAY/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610/DisplayProductID-756e6b6e"
+          find "$OVERLAY" -type f -exec chmod 644 {} +
+          chmod 755 "$OVERLAY/Applications/WujiTouch.app/Contents/MacOS/WujiTouch"
+
+          python3 scripts/addon-add-dir.py "$ORIG_ADDON" "$RUNNER_TEMP/gpuaddon-wuji.bin"             Applications "$OVERLAY/Applications" Library "$OVERLAY/Library"             --addon "$RUNNER_TEMP/autologin-addon.bin"
+          python3 scripts/trust-append-module.py "$ORIG_TRUST" "$RUNNER_TEMP/owner-trust-wuji.bundle"             "$WUJITOUCH_CDHASH"
+
+          python3 - "$RUNNER_TEMP/gpuaddon-wuji.bin" "$RUNNER_TEMP/owner-trust-wuji.bundle" "$WUJITOUCH_CDHASH" <<'PY'
+          import struct, sys, zlib
+          from pathlib import Path
+          addon_p, trust_p, cdhash = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].strip()
+          trust_bytes = trust_p.read_bytes()
+          assert bytes.fromhex(cdhash) in trust_bytes, f"CDHash {cdhash} missing from owner-trust-wuji.bundle"
+          data = addon_p.read_bytes()
+          assert data[:8] == b'NGPUADD2', "gpuaddon-wuji.bin missing NGPUADD2 header"
+          count = struct.unpack_from('<I', data, 8)[0]
+          at, names = 24, set()
+          for _ in range(count):
+              plen, mode, size, packed = struct.unpack_from('<IIQQ', data, at)
+              at += 24
+              name = data[at:at + plen - 1].decode()
+              at += (plen + 7) & ~7
+              body = zlib.decompress(data[at:at + packed])
+              assert len(body) == size, f"size mismatch for {name}"
+              at += (packed + 7) & ~7
+              names.add(name)
+          required = [
+              'Applications/WujiTouch.app/Contents/MacOS/WujiTouch',
+              'Library/LaunchAgents/org.unixnu.wuji-touch.plist',
+              'Library/LaunchDaemons/org.unixnu.autologin.plist',
+              'Library/LaunchDaemons/org.unixnu.desktop-awake.plist',
+              'Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610/DisplayProductID-756e6b6e',
+          ]
+          missing = [r for r in required if r not in names]
+          assert not missing, f"Missing entries in gpuaddon-wuji.bin: {missing}"
+          print(f"Verified gpuaddon-wuji.bin ({count} entries, {len(data)} B) + trust CDHash={cdhash}")
+          PY
+
+          ./unixnu build payload -D "$UNIXNU_DEVICE" --os "$UNIXNU_OS_PROFILE"             --data-ramdisk "$RUNNER_TEMP/data.dbr"             --gpu-addon "$RUNNER_TEMP/gpuaddon-wuji.bin"             --owner-trust-cache "$RUNNER_TEMP/owner-trust-wuji.bundle"
+          cp -a "$RUNNER_TEMP/gpuaddon-wuji.bin" "$(dirname "$ORIG_ADDON")/gpuaddon-wuji.bin"
+          cp -a "$RUNNER_TEMP/owner-trust-wuji.bundle" "$(dirname "$ORIG_TRUST")/owner-trust-wuji.bundle"
+
           EXPECTED_NM_REV=$(git -C "${{ github.workspace }}/NativeMetal" rev-parse HEAD)
           python3 - "$EXPECTED_NM_REV" <<'PY'
           import json, sys
@@ -434,4 +493,4 @@ jobs:
       - name: Remove proprietary inputs
         if: always()
         run: |
-          rm -rf UniXNU/out/ipsw UniXNU/out/feeds device/.cache/firmware "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/wuji-macos27-stage" "$RUNNER_TEMP/wuji-macos27-"*.tar.zst
+          rm -rf UniXNU/out/ipsw UniXNU/out/feeds device/.cache/firmware "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/wuji-macos27-stage" "$RUNNER_TEMP/wuji-macos27-"*.tar.zst "$RUNNER_TEMP/wujitouch-out" "$RUNNER_TEMP/wuji-overlay" "$RUNNER_TEMP/autologin-addon.bin" "$RUNNER_TEMP/gpuaddon-wuji.bin" "$RUNNER_TEMP/owner-trust-wuji.bundle"

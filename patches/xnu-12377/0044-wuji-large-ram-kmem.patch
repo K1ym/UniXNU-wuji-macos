@@ -1,0 +1,43 @@
+wuji: kernel address space for 12 GiB on macOS
+
+0079 for the macOS profile, whose macos-4k-zone-va-budget sets 16 GiB for the zone map: 12 GiB here, and the compressor reservation is
+capped at 8 GiB. The physical aperture and the compressor grow with the RAM, and the first 12 GiB boot stopped before IOKit without them.
+
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -175,7 +175,7 @@
+ #if defined(__arm64__) && !defined(ARM_LARGE_MEMORY) && XNU_TARGET_OS_OSX
+ /* The small address layout also holds the compressor and shared I/O heaps.
+  * Keep their VA available without changing the zone wired-memory limit. */
+-#define ZONE_MAP_VA_SIZE        (16ULL << 30)
++#define ZONE_MAP_VA_SIZE        (12ULL << 30) /* wuji: retain kmem DATA space with 12 GiB of RAM */
+ #else
+ #define ZONE_MAP_VA_SIZE        (24ULL << 30)
+ #endif
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -869,6 +869,10 @@
+ 	if (vm_compression_limit == 0) {
+ 		compressor_pool_size = max_mem;
+ 	}
++	/* Cap the compressor VA reservation, not the physical memory count. */
++	if (compressor_pool_size > (8ULL << 30)) {
++		compressor_pool_size = 8ULL << 30;
++	}
+ 
+ #if XNU_TARGET_OS_WATCH
+ 	compressor_pool_multiplier = 2;
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -3066,6 +3066,11 @@
+ 	assert((total_claims & PAGE_MASK) == 0);
+ 
+ 
++	printf("wuji-kmem: available %llu MiB, fixed claims %llu MiB\n",
++	    (unsigned long long)(free_size >> 20), (unsigned long long)(total_claims >> 20));
++	if (total_claims >= free_size) {
++		panic("wuji-kmem: no virtual address space left for dynamic ranges");
++	}
+ 	free_size -= total_claims;
+ 
+ 	/*

@@ -1,0 +1,80 @@
+wuji: the kernel's heap below its image
+
+The heap lay behind the physical aperture: what the RAM and the image left of 48 GiB of addresses, 33 to 34 GiB with 16 GB of RAM, of which
+28 GiB are claimed for good. The rest is shared by pointers, private and shared data, 1.6 to 1.9 GiB each; with 24 GB there is none, and
+kmem_add_extra_claims() panics. Below the image 64 GiB lay idle but for the aperture's addresses of the memory below 4 GiB.
+- The heap begins at VM_MIN_KERNEL_AND_KEXT_ADDRESS, as in Apple's configuration with KTRR. kmem_fuzz_start() keeps the largest hole and
+  fills the others, so it takes this one with any RAM: 63 GiB, or 58 with those addresses in use, 11.7 or 10 GiB for each of the three.
+- pmap_virtual_region() keeps the heap off those addresses and all above them up to the low globals; without them, 1 GiB.
+- The compressor's packed pointers and zone_restricted_va_max() count from KERNEL_PMAP_HEAP_RANGE_START and move along; zone_submap_init()
+  panics at boot when they do not reach.
+- kern.wuji_kmem begins with the hole and the fixed claims, which the log has only in lines that are soon overwritten.
+ml_static_protect(), ml_static_unprotect() and ml_static_mfree() know a heap address only by being above physmap_base, which it no longer is.
+Nobody passes them one, as long as config_kxld is off: with it OSKext would.
+The boot page tables stay at 48 pages. A window of 24 GiB takes 47 where our images lie, 52 at worst; behind the kernel's __DATA_CONST the
+macOS 27.3 collection has room for 4 pages more, not for 16.
+Not for iPadOS, which has none of the macos- patches. No boot argument turns it off: the base of those pointers is compiled in.
+
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -257,7 +257,7 @@
+ /* For large memory systems with no KTRR/CTRR such as virtual machines */
+ #define KERNEL_PMAP_HEAP_RANGE_START (VM_MIN_KERNEL_AND_KEXT_ADDRESS+ARM_TT_L1_SIZE)
+ #else
+-#define KERNEL_PMAP_HEAP_RANGE_START LOW_GLOBAL_BASE_ADDRESS
++#define KERNEL_PMAP_HEAP_RANGE_START VM_MIN_KERNEL_AND_KEXT_ADDRESS /* wuji: below the image, as with KTRR */
+ #endif
+ #endif /* defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR) */
+ 
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2765,10 +2765,13 @@
+ 	}
+ 
+ 	if (region_select == 3) {
+-		/* In this config, we allow the bootstrap mappings to occupy the same
+-		 * page table pages as the heap.
++		/*
++		 * wuji: the heap has everything below the static region but the aperture's addresses of the
++		 * memory outside the span and what lies above them (arm_vm_init.c), or else 1 GiB to keep apart.
+ 		 */
+-		*startp = VM_MIN_KERNEL_ADDRESS;
++		extern const vm_map_address_t arm_vm_outside_va;
++
++		*startp = arm_vm_outside_va ? arm_vm_outside_va : LOW_GLOBAL_BASE_ADDRESS - ARM_TT_L1_SIZE;
+ 		*size = LOW_GLOBAL_BASE_ADDRESS - *startp;
+ 		ret = TRUE;
+ 	}
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -386,10 +386,8 @@
+  * not touch them. The span [arm_vm_outside_base, arm_vm_outside_end) covers the runs, aligned to the twig size;
+  * it has one entry in the physical aperture's table, mapped page by page as pages are adopted, and one entry per
+  * page at the end of the pmap's per-page tables. Its addresses [arm_vm_outside_va, arm_vm_outside_va_end) lie below
+- * the kernel's static region, in the part of the kernel's address space the kernel map reserves and never hands out
+- * (VM_MIN_KERNEL_AND_KEXT_ADDRESS up to the first dynamic address): behind the managed span's aperture they came out
+- * of the addresses the kernel map's ranges share, 2 GiB of about 3 GiB on a board with 6 GiB, and allocations failed
+- * with KERN_NO_SPACE. memory-outside=0 leaves the memory alone.
++ * the kernel's static region and above the heap, which pmap_virtual_region() keeps off them.
++ * memory-outside=0 leaves the memory alone.
+  */
+ #define ARM_VM_OUTSIDE_RANGES 64
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_base;
+@@ -2312,7 +2310,7 @@
+ 		arm_vm_outside_va = under - ROUND_L1(length);
+ #endif
+ 		arm_vm_outside_va_end = arm_vm_outside_va + length;
+-		if (arm_vm_outside_va < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || arm_vm_outside_va >= under) {
++		if (arm_vm_outside_va < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || arm_vm_outside_va >= under || under > LOW_GLOBAL_BASE_ADDRESS) {
+ 			panic("%s: no addresses below the static region for the memory outside the span", __func__);
+ 		}
+ 	}
+@@ -2581,6 +2579,8 @@
+ 	 * With legacy 3 level table systems we never mapped more than a single L1 entry so this may be dead code
+ 	 */
+ 	init_ptpages(cpu_tte, dynamic_memory_begin, VM_MAX_KERNEL_ADDRESS, TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
++	/* wuji: and the heap's, below the static region. */
++	init_ptpages(cpu_tte, KERNEL_PMAP_HEAP_RANGE_START, LOW_GLOBAL_BASE_ADDRESS, FALSE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
+ #endif
+ 
+ #if KASAN

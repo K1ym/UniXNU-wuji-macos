@@ -126,14 +126,14 @@ tools = true
 # Static display/GPU flags moved into PE_builtin_boot_args[] (scripts/wuji_ufs_support.c) via
 # 0037-wuji-builtin-boot-args.patch; command line wins for any override.
 kernel_args = [
-  "exec-log=1", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
+  "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   "reclaim-bs=1", "cs-lazy=1", "boot-payload-release=1",
   "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
   "timebase-hz=24000000", "timebase-user=1", "acm_fastsim=1",
   "rd=wujiufs0", "wuji_ufs_dma=1", "offline-apfs-load=1", "no-lc=1", "apfs-boot-shim=1",
   "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=1",
   "offline-mobile-graphics-load=1", "gpu-addon=1", "wuji-gpu-auto=1",
-  "backlight=1", "battery=1", "ethernet=1", "wuji-wifi=0", "wuji-audio=0",
+  "backlight=1", "battery=1", "ethernet=1", "wuji-wifi=0", "wuji-audio=2", "wuji-adsp=1", "wuji-haptics=2", "wuji-bt=3",
   "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0",
   "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd",
   "vm_compression_limit=163840", "usb=0", "wuji-diag-port=6278",

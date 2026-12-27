@@ -682,30 +682,54 @@ wuji_one_euro_step_q16(int32_t raw_sub, int32_t *filt_q16, int32_t *d_filt_q16,
 	return out;
 }
 
-/* Subtle 1/16-cell edge mapping: maps [1/16, dim-1-1/16] linearly onto [0, max_subpx],
- * clamped cleanly so glass-edge touches reach exact 0 and 16000/25600 without shifting
- * top tab-bar rows into the status bar. */
+static int32_t
+thp_map_axis_q8(int32_t q, uint8_t dim)
+{
+	/* Physical electrode centers of dim cells lie at (i + 0.5) / dim in [0, 1].
+	 * Interior [1 .. dim-2] maps exact physical centers (q + 128) in [0 .. dim*256] (0% stretch).
+	 * Outer 1 cell smoothly reaches 0 at q <= 64 (0.25 cell) and dim*256 at q >= (dim-1)*256 - 64
+	 * so glass-edge touches reach exact 0 and max while staying C0-continuous at q=256 and (dim-2)*256. */
+	int32_t full = (int32_t)dim * 256;
+	if (dim <= 3U) {
+		int32_t p = q + 128;
+		if (p < 0) p = 0;
+		if (p > full) p = full;
+		return p;
+	}
+	int32_t lo_q = 64;
+	int32_t hi_q = (int32_t)(dim - 1U) * 256 - 64;
+	int32_t inner_hi = (int32_t)(dim - 2U) * 256;
+	if (q <= lo_q) {
+		return 0;
+	}
+	if (q < 256) {
+		/* Map [64, 256] -> [0, 384] */
+		return ((q - lo_q) * 384 + 96) / 192;
+	}
+	if (q <= inner_hi) {
+		return q + 128;
+	}
+	if (q >= hi_q) {
+		return full;
+	}
+	/* Map [inner_hi, hi_q] -> [inner_hi + 128, full] (span 192 -> 384) */
+	return (inner_hi + 128) + ((q - inner_hi) * 384 + 96) / 192;
+}
+
 static void
 thp_map_cell_q8_to_subpx(const struct wuji_thp_tracker *t,
                          int32_t r_q, int32_t c_q,
                          uint16_t *sub_x_out, uint16_t *sub_y_out,
                          uint16_t *x_out, uint16_t *y_out)
 {
-	int32_t max_c_q = (int32_t)(t->cols - 1U) * 256;
-	int32_t max_r_q = (int32_t)(t->rows - 1U) * 256;
-	int32_t edge_off = 16; /* 1/16 cell offset (~7 px) */
-	int32_t span_c = (t->cols > 2U) ? ((int32_t)(t->cols - 1U) * 256 - 2 * edge_off) : max_c_q;
-	int32_t span_r = (t->rows > 2U) ? ((int32_t)(t->rows - 1U) * 256 - 2 * edge_off) : max_r_q;
-	int32_t adj_c = c_q - ((t->cols > 2U) ? edge_off : 0);
-	int32_t adj_r = r_q - ((t->rows > 2U) ? edge_off : 0);
-	if (adj_c < 0) adj_c = 0;
-	if (adj_c > span_c) adj_c = span_c;
-	if (adj_r < 0) adj_r = 0;
-	if (adj_r > span_r) adj_r = span_r;
+	int32_t full_c = (int32_t)t->cols * 256;
+	int32_t full_r = (int32_t)t->rows * 256;
+	int32_t pos_c  = thp_map_axis_q8(c_q, t->cols);
+	int32_t pos_r  = thp_map_axis_q8(r_q, t->rows);
 
 	uint16_t sx = 0, sy = 0;
-	wuji_touch_map_coords_subpx((uint32_t)adj_c, (uint32_t)adj_r,
-	                            (uint32_t)span_c, (uint32_t)span_r,
+	wuji_touch_map_coords_subpx((uint32_t)pos_c, (uint32_t)pos_r,
+	                            (uint32_t)full_c, (uint32_t)full_r,
 	                            false, false, false, &sx, &sy);
 	uint16_t dx = (uint16_t)(((uint32_t)sx + 5U) / 10U);
 	uint16_t dy = (uint16_t)(((uint32_t)sy + 5U) / 10U);
@@ -1322,40 +1346,51 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 		t->slots[s].c_q     = cands[ci].c_q;
 		t->slots[s].major_r = cands[ci].major_r;
 		t->slots[s].minor_r = cands[ci].minor_r;
+		uint16_t prev_weight = t->slots[s].weight;
 		t->slots[s].weight  = (uint16_t)(cands[ci].peak > 65535 ? 65535 : cands[ci].peak);
+		if (t->slots[s].weight > t->slots[s].peak_max) {
+			t->slots[s].peak_max = t->slots[s].weight;
+		}
 
-		/* Smooth integer fixed-point Q16.16 One-Euro Filter (NO liftoff_drop freeze). */
-		uint8_t init_x = t->slots[s].filt_init;
-		uint8_t init_y = t->slots[s].filt_init;
-		int32_t fx = wuji_one_euro_step_q16((int32_t)cands[ci].x_sub,
-		                                    &t->slots[s].filt_x_q16,
-		                                    &t->slots[s].dx_filt_q16,
-		                                    &t->slots[s].prev_raw_x_sub,
-		                                    &init_x,
-		                                    dt_us,
-		                                    WUJI_ONE_EURO_MIN_CUTOFF_Q16,
-		                                    WUJI_ONE_EURO_BETA_Q16,
-		                                    WUJI_ONE_EURO_D_CUTOFF_Q16);
-		int32_t fy = wuji_one_euro_step_q16((int32_t)cands[ci].y_sub,
-		                                    &t->slots[s].filt_y_q16,
-		                                    &t->slots[s].dy_filt_q16,
-		                                    &t->slots[s].prev_raw_y_sub,
-		                                    &init_y,
-		                                    dt_us,
-		                                    WUJI_ONE_EURO_MIN_CUTOFF_Q16,
-		                                    WUJI_ONE_EURO_BETA_Q16,
-		                                    WUJI_ONE_EURO_D_CUTOFF_Q16);
-		t->slots[s].filt_init = 1U;
-		if (fx < 0) fx = 0;
-		if (fx > (int32_t)WUJI_TOUCH_SUBPX_MAX_X) fx = (int32_t)WUJI_TOUCH_SUBPX_MAX_X;
-		if (fy < 0) fy = 0;
-		if (fy > (int32_t)WUJI_TOUCH_SUBPX_MAX_Y) fy = (int32_t)WUJI_TOUCH_SUBPX_MAX_Y;
-		t->slots[s].smooth_x_sub = (uint16_t)fx;
-		t->slots[s].smooth_y_sub = (uint16_t)fy;
-		t->slots[s].smooth_x = (uint16_t)(((uint32_t)fx + 5U) / 10U);
-		t->slots[s].smooth_y = (uint16_t)(((uint32_t)fy + 5U) / 10U);
-		if (t->slots[s].smooth_x > WUJI_DISP_WIDTH)  t->slots[s].smooth_x = WUJI_DISP_WIDTH;
-		if (t->slots[s].smooth_y > WUJI_DISP_HEIGHT) t->slots[s].smooth_y = WUJI_DISP_HEIGHT;
+		/* Freeze coordinates during rapid lift-off decay so asymmetric finger release
+		 * never drags a tap off target right before Touch Up. */
+		bool liftoff_decay = (t->slots[s].weight < prev_weight) &&
+		                     ((int32_t)t->slots[s].weight * 100 < (int32_t)t->slots[s].peak_max * 55 ||
+		                      (int32_t)t->slots[s].weight < press_peak);
+		if (!liftoff_decay) {
+			/* Smooth integer fixed-point Q16.16 One-Euro Filter. */
+			uint8_t init_x = t->slots[s].filt_init;
+			uint8_t init_y = t->slots[s].filt_init;
+			int32_t fx = wuji_one_euro_step_q16((int32_t)cands[ci].x_sub,
+			                                    &t->slots[s].filt_x_q16,
+			                                    &t->slots[s].dx_filt_q16,
+			                                    &t->slots[s].prev_raw_x_sub,
+			                                    &init_x,
+			                                    dt_us,
+			                                    WUJI_ONE_EURO_MIN_CUTOFF_Q16,
+			                                    WUJI_ONE_EURO_BETA_Q16,
+			                                    WUJI_ONE_EURO_D_CUTOFF_Q16);
+			int32_t fy = wuji_one_euro_step_q16((int32_t)cands[ci].y_sub,
+			                                    &t->slots[s].filt_y_q16,
+			                                    &t->slots[s].dy_filt_q16,
+			                                    &t->slots[s].prev_raw_y_sub,
+			                                    &init_y,
+			                                    dt_us,
+			                                    WUJI_ONE_EURO_MIN_CUTOFF_Q16,
+			                                    WUJI_ONE_EURO_BETA_Q16,
+			                                    WUJI_ONE_EURO_D_CUTOFF_Q16);
+			t->slots[s].filt_init = 1U;
+			if (fx < 0) fx = 0;
+			if (fx > (int32_t)WUJI_TOUCH_SUBPX_MAX_X) fx = (int32_t)WUJI_TOUCH_SUBPX_MAX_X;
+			if (fy < 0) fy = 0;
+			if (fy > (int32_t)WUJI_TOUCH_SUBPX_MAX_Y) fy = (int32_t)WUJI_TOUCH_SUBPX_MAX_Y;
+			t->slots[s].smooth_x_sub = (uint16_t)fx;
+			t->slots[s].smooth_y_sub = (uint16_t)fy;
+			t->slots[s].smooth_x = (uint16_t)(((uint32_t)fx + 5U) / 10U);
+			t->slots[s].smooth_y = (uint16_t)(((uint32_t)fy + 5U) / 10U);
+			if (t->slots[s].smooth_x > WUJI_DISP_WIDTH)  t->slots[s].smooth_x = WUJI_DISP_WIDTH;
+			if (t->slots[s].smooth_y > WUJI_DISP_HEIGHT) t->slots[s].smooth_y = WUJI_DISP_HEIGHT;
+		}
 
 		/* Stuck-slot protection: stationary <15 px for >10s (1200 frames) -> auto-lift & local re-converge */
 		int32_t ax = thp_i32_abs((int32_t)t->slots[s].smooth_x - (int32_t)t->slots[s].anchor_x);
@@ -1439,6 +1474,7 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 		t->slots[s].major_r        = cands[ci].major_r;
 		t->slots[s].minor_r        = cands[ci].minor_r;
 		t->slots[s].weight         = (uint16_t)(cands[ci].peak > 65535 ? 65535 : cands[ci].peak);
+		t->slots[s].peak_max       = t->slots[s].weight;
 		t->slots[s].smooth_x_sub   = cands[ci].x_sub;
 		t->slots[s].smooth_y_sub   = cands[ci].y_sub;
 		t->slots[s].smooth_x       = cands[ci].x;
@@ -1472,6 +1508,7 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 			t->slots[s].filt_y_q16     = 0;
 			t->slots[s].dx_filt_q16    = 0;
 			t->slots[s].dy_filt_q16    = 0;
+			t->slots[s].peak_max       = 0U;
 		}
 	}
 
@@ -1554,6 +1591,7 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 			t->slots[s].anchor_y       = cands[ci].y;
 			t->slots[s].still_frames   = 0U;
 			t->slots[s].weight         = (uint16_t)(cands[ci].peak > 65535 ? 65535 : cands[ci].peak);
+			t->slots[s].peak_max       = t->slots[s].weight;
 			t->slots[s].filt_x_q16     = (int32_t)((int64_t)cands[ci].x_sub << 16);
 			t->slots[s].filt_y_q16     = (int32_t)((int64_t)cands[ci].y_sub << 16);
 			t->slots[s].dx_filt_q16    = 0;
@@ -1716,16 +1754,115 @@ wuji_btn_debouncer_update(struct wuji_btn_debouncer *d, uint8_t raw_mask, uint8_
  *    Paired with Transport="FIFO", matches prelinked "Peppy Touch Display" (non-deferred!).
  */
 #if defined(WUJI_MACOS27) && WUJI_MACOS27
-#define WUJI_FINGER_ID_USAGE \
+#define WUJI_FINGER_DESC \
+	0x05, 0x0D,        /* Usage Page (Digitizer) */ \
+	0x09, 0x22,        /* Usage (Finger) */ \
+	0xA1, 0x02,        /* Collection (Logical) */ \
+	0x09, 0x42,        /*   Usage (Tip Switch) */ \
+	0x09, 0x47,        /*   Usage (Touch Valid) */ \
+	0x15, 0x00,        /*   Logical Min (0) */ \
+	0x25, 0x01,        /*   Logical Max (1) */ \
+	0x75, 0x01,        /*   Report Size (1) */ \
+	0x95, 0x02,        /*   Report Count (2) */ \
+	0x81, 0x02,        /*   Input (Data,Var,Abs) */ \
+	0x75, 0x06,        /*   Report Size (6) */ \
+	0x95, 0x01,        /*   Report Count (1) */ \
+	0x81, 0x03,        /*   Input (Const,Var,Abs) */ \
 	0x09, 0x51,        /*   Usage (Contact Identifier) */ \
 	0x15, 0x00,        /*   Logical Min (0) */ \
-	0x26, 0xFF, 0x00,  /*   Logical Max (255) */
+	0x26, 0xFF, 0x00,  /*   Logical Max (255) */ \
+	0x75, 0x08,        /*   Report Size (8) */ \
+	0x95, 0x01,        /*   Report Count (1) */ \
+	0x81, 0x02,        /*   Input (Data,Var,Abs) */ \
+	0x05, 0x01,        /*   Usage Page (Generic Desktop) */ \
+	0x09, 0x30,        /*   Usage (X) */ \
+	0x15, 0x00,        /*   Logical Min (0) */ \
+	0x26, 0x80, 0x3E,  /*   Logical Max (16000 -> 0.1 px subpixel) */ \
+	0x75, 0x10,        /*   Report Size (16) */ \
+	0x95, 0x01,        /*   Report Count (1) */ \
+	0x81, 0x02,        /*   Input (Data,Var,Abs) */ \
+	0x09, 0x31,        /*   Usage (Y) */ \
+	0x15, 0x00,        /*   Logical Min (0) */ \
+	0x26, 0x00, 0x64,  /*   Logical Max (25600 -> 0.1 px subpixel) */ \
+	0x75, 0x10,        /*   Report Size (16) */ \
+	0x95, 0x01,        /*   Report Count (1) */ \
+	0x81, 0x02,        /*   Input (Data,Var,Abs) */ \
+	0xC0               /* End Collection */
+
+static const uint8_t kWujiHidTouchDescriptor[] = {
+	/* Clean macOS 27.3 10-Finger Digitizer (Report ID 1, matches proven UniXNU/ShengHidInput):
+	 * pure TipSwitch(0x42)+TouchValid(0x47)+ContactID(0x51)+X/Y+ContactCount(0x54).
+	 * No InRange/Untouch/Width/Height/PhysicalMax/ScanTime/ReportID4. */
+	0x05, 0x0D,        /* Usage Page (Digitizer) */
+	0x09, 0x04,        /* Usage (Touch Screen) */
+	0xA1, 0x01,        /* Collection (Application) */
+	0x85, WUJI_HID_REPORT_TOUCH,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	0x05, 0x0D,        /* Usage Page (Digitizer) */
+	0x09, 0x54,        /* Usage (Contact Count) */
+	0x15, 0x00,        /* Logical Min (0) */
+	0x25, 0x0A,        /* Logical Max (10) */
+	0x75, 0x08,        /* Report Size (8) */
+	0x95, 0x01,        /* Report Count (1) */
+	0x81, 0x02,        /* Input (Data,Var,Abs) */
+	0xC0               /* End Collection (Touch Screen) */
+};
+
+static const uint8_t kWujiHidReportDescriptor[] = {
+	0x05, 0x0D,        /* Usage Page (Digitizer) */
+	0x09, 0x04,        /* Usage (Touch Screen) */
+	0xA1, 0x01,        /* Collection (Application) */
+	0x85, WUJI_HID_REPORT_TOUCH,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	WUJI_FINGER_DESC,
+	0x05, 0x0D,        /* Usage Page (Digitizer) */
+	0x09, 0x54,        /* Usage (Contact Count) */
+	0x15, 0x00,        /* Logical Min (0) */
+	0x25, 0x0A,        /* Logical Max (10) */
+	0x75, 0x08,        /* Report Size (8) */
+	0x95, 0x01,        /* Report Count (1) */
+	0x81, 0x02,        /* Input (Data,Var,Abs) */
+	0xC0,              /* End Collection (Touch Screen) */
+	0x05, 0x0C,        /* Usage Page (Consumer) */
+	0x09, 0x01,        /* Usage (Consumer Control) */
+	0xA1, 0x01,        /* Collection (Application) */
+	0x85, WUJI_HID_REPORT_BUTTONS,
+	0x15, 0x00,
+	0x25, 0x01,
+	0x75, 0x01,
+	0x09, 0x30,        /* Power */
+	0x09, 0xE9,        /* Volume Increment */
+	0x09, 0xEA,        /* Volume Decrement */
+	0x09, 0x40,        /* Menu */
+	0x95, 0x04,
+	0x81, 0x02,
+	0x75, 0x04,
+	0x95, 0x01,
+	0x81, 0x03,
+	0xC0
+};
 #else
 #define WUJI_FINGER_ID_USAGE \
 	0x09, 0x38,        /*   Usage (Transducer Index) */ \
 	0x15, 0x00,        /*   Logical Min (0) */ \
 	0x25, 0x09,        /*   Logical Max (9) */
-#endif
 
 #define WUJI_FINGER_DESC \
 	0x05, 0x0D,        /* Usage Page (Digitizer) */ \
@@ -1873,9 +2010,7 @@ static const uint8_t kWujiHidTouchDescriptor[] = {
 	0x81, 0x02,        /* Input (Data,Var,Abs) */
 	0x55, 0x00,        /* Unit Exponent (0) */
 	0x65, 0x00,        /* Unit (None) */
-	0xC0               /* End Collection (Touch Screen) */
-#if !defined(WUJI_MACOS27)
-	,
+	0xC0,              /* End Collection (Touch Screen) */
 	0x05, 0x0C,        /* Usage Page (Consumer) - matches 24A446 Peppy Touch Display (never emitted) */
 	0x09, 0x01,        /* Usage (Consumer Control) */
 	0xA1, 0x01,        /* Collection (Application) */
@@ -1890,8 +2025,8 @@ static const uint8_t kWujiHidTouchDescriptor[] = {
 	0x95, 0x01,
 	0x81, 0x03,        /* Padding */
 	0xC0               /* End Collection (Consumer) */
-#endif
 };
+#endif
 
 static const uint8_t kWujiHidButtonDescriptor[] = {
 	/* Dedicated Consumer Control Hardware Buttons (Report ID 2: Power / Vol+ / Vol- / Home).
@@ -1986,6 +2121,40 @@ wuji_hid_encode_touch_report_ex(const struct wuji_touch_frame *frame,
 		}
 	}
 
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	(void)scan_time;
+	(void)active_cnt;
+	uint8_t out_idx = 0U;
+	for (uint8_t slot = 0; slot < WUJI_TOUCH_MAX_CONTACTS; slot++) {
+		const struct wuji_touch_point *pt = cur_by_slot[slot];
+		uint8_t flags = 0U;
+		if (pt != NULL) {
+			/* Active contact: TipSwitch=1, TouchValid=1 */
+			flags = 0x03U;
+		} else if (prev_by_slot[slot] != NULL) {
+			/* Genuine Lift-Up: TipSwitch=0, TouchValid=1, packed contiguously so
+			 * Contact Count is NEVER 0 on lift-up (matches proven UniXNU/ShengHidInput). */
+			pt = prev_by_slot[slot];
+			flags = 0x02U;
+		} else {
+			continue;
+		}
+		if (out_idx >= WUJI_TOUCH_MAX_CONTACTS) break;
+		uint8_t *dst = out + 1U + (size_t)out_idx * WUJI_HID_TOUCH_SLOT_LEN;
+		uint16_t sx = (pt->x_sub != 0U || pt->x == 0U) ? pt->x_sub : (uint16_t)(pt->x * 10U);
+		uint16_t sy = (pt->y_sub != 0U || pt->y == 0U) ? pt->y_sub : (uint16_t)(pt->y * 10U);
+		if (sx > WUJI_TOUCH_SUBPX_MAX_X) sx = WUJI_TOUCH_SUBPX_MAX_X;
+		if (sy > WUJI_TOUCH_SUBPX_MAX_Y) sy = WUJI_TOUCH_SUBPX_MAX_Y;
+		dst[0] = flags;
+		dst[1] = slot;
+		dst[2] = (uint8_t)(sx & 0xFFU);
+		dst[3] = (uint8_t)(sx >> 8);
+		dst[4] = (uint8_t)(sy & 0xFFU);
+		dst[5] = (uint8_t)(sy >> 8);
+		out_idx++;
+	}
+	out[WUJI_HID_TOUCH_CNT_OFF] = out_idx;
+#else
 	for (uint8_t slot = 0; slot < WUJI_TOUCH_MAX_CONTACTS; slot++) {
 		uint8_t *dst = out + 1U + (size_t)slot * WUJI_HID_TOUCH_SLOT_LEN;
 		if (cur_by_slot[slot] != NULL) {
@@ -2034,6 +2203,7 @@ wuji_hid_encode_touch_report_ex(const struct wuji_touch_frame *frame,
 	out[WUJI_HID_TOUCH_CNT_OFF]      = active_cnt;
 	out[WUJI_HID_TOUCH_TIME_OFF]     = (uint8_t)(scan_time & 0xFFU);
 	out[WUJI_HID_TOUCH_TIME_OFF + 1] = (uint8_t)(scan_time >> 8);
+#endif
 }
 
 void

@@ -1,0 +1,147 @@
+# Adapted from yishisanren/wuji macos-0116 (OPD2515 0023/0044, BSD-2-Clause-Patent) for UniXNU 4a9aab7:
+# UniXNU 4a9aab7 already carries cshash-timebase-fixup-revalidation.patch (cs_timebase_fixup_present /
+# cs_timebase_fixup_restore_window). This keeps the complementary pieces:
+# - Re-apply cs_text_fixup_page() and ml_timebase_user_fixup() after decmpfs read() over resident cs_validated pages.
+# - Never record text-fixup or timebase-fixup pages in the CS validation bitmap.
+diff --git a/bsd/kern/decmpfs.c b/bsd/kern/decmpfs.c
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -1876,6 +1876,34 @@ decompress:
+ 			}
+ 			/* XXX : If the verify block size changes, redo the read */
+ 		}
++#if __arm64__
++		if (pli != NULL) {
++			/*
++			 * Preserve live in-place executable fixups (cs_text_fixup and
++			 * ml_timebase_user_fixup) when a read() re-decompresses a
++			 * partially resident 16 KiB block over a cs_validated page.
++			 * wuji: also when it is given up. The blocks before the failure
++			 * are written, and an aborted page stays validated.
++			 */
++			extern uint32_t cs_text_fixup_page(struct vnode *, uint64_t, void *);
++			extern unsigned int ml_timebase_user_fixup(void *);
++			extern void cache_sync_page(ppnum_t);
++			int npg = (int)(curUplSize / PAGE_SIZE);
++			for (int p = 0; p < npg; p++) {
++				if (pli[p].cs_validated && !pli[p].cs_tainted) {
++					uint8_t *pg = (uint8_t *)data + (size_t)p * PAGE_SIZE;
++					uint32_t w = cs_text_fixup_page(vp, (uint64_t)(curUplPos + (off_t)p * PAGE_SIZE), pg);
++					w += ml_timebase_user_fixup(pg);
++					if (w != 0) {
++						ppnum_t pp = upl_phys_page(pli, p);
++						if (pp != 0) {
++							cache_sync_page(pp);
++						}
++					}
++				}
++			}
++		}
++#endif
+ 
+ 		kr = ubc_upl_unmap(upl);
+ 		if (kr != KERN_SUCCESS) {
+diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -7280,6 +7280,33 @@ cs_text_fixup_page(struct vnode *vp, memory_object_offset_t page_offset, void *k
+ 	return written;
+ }
+ 
++bool
++cs_text_fixup_page_targeted(struct vnode *vp, memory_object_offset_t page_offset)
++{
++	if (cs_text_fixup_count == 0 || vp == NULLVP || vp->v_name == NULL) {
++		return false;
++	}
++	for (uint32_t i = 0; i < cs_text_fixup_count; i++) {
++		const struct cs_text_fixup *f = &cs_text_fixups[i];
++		if (f->offset < page_offset || (f->offset - page_offset) >= PAGE_SIZE ||
++		    f->length > PAGE_SIZE - (f->offset - page_offset)) {
++			continue;
++		}
++		if (strcmp(vp->v_name, f->name) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
++#if __arm64__
++bool
++cs_timebase_page_has_fixup(const void *kva)
++{
++	return kva != NULL && cs_timebase_fixup_present(0, (const uint8_t *)kva, PAGE_SIZE);
++}
++#endif
++
+ boolean_t
+ cs_validate_range(
+ 	struct vnode    *vp,
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -9106,7 +9106,12 @@ vm_page_validate_cs_fast(
+ 		object->pager,
+ 		page->vmp_offset + object->paging_offset,
+ 		CS_BITMAP_CHECK);
+-	if (kr == KERN_SUCCESS) {
++	if (kr == KERN_SUCCESS
++#if __arm64__
++	    && !cs_text_fixup_page_targeted(vnode_pager_lookup_vnode(object->pager),
++	        page->vmp_offset + object->paging_offset)
++#endif
++	    ) {
+ 		page->vmp_cs_validated = VMP_CS_ALL_TRUE;
+ 		page->vmp_cs_tainted = VMP_CS_ALL_FALSE;
+ 		vm_cs_bitmap_validated++;
+@@ -9183,22 +9188,32 @@ vm_page_validate_cs_mapped_slow_site(
+ 	}
+ 
+ #if __arm64__
++	void *fixup_kva = (void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT);
++	bool fixup_skip_bitmap = false;
+ 	/* Boot-argument fixups of signed text land after validation, through the physical aperture, before any mapping. */
+ 	if (validated == VMP_CS_ALL_TRUE && tainted == VMP_CS_ALL_FALSE &&
+-	    cs_text_fixup_page(vnode, mo_offset, (void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT)) != 0) {
++	    cs_text_fixup_page(vnode, mo_offset, fixup_kva) != 0) {
+ 		cache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));
++		fixup_skip_bitmap = true;
+ 	}
+ 	/* The scaled user timebase read (machine_routines.c ml_timebase_user_fixup), the same way. */
+ 	extern unsigned int ml_timebase_user_fixup(void *page);
+ 	if (validated == VMP_CS_ALL_TRUE && tainted == VMP_CS_ALL_FALSE &&
+-	    ml_timebase_user_fixup((void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT)) != 0) {
++	    ml_timebase_user_fixup(fixup_kva) != 0) {
+ 		cache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));
++		fixup_skip_bitmap = true;
+ 	}
+ #endif
+ 
+ #if CHECK_CS_VALIDATION_BITMAP
+ 	if (page->vmp_cs_validated == VMP_CS_ALL_TRUE &&
+-	    page->vmp_cs_tainted == VMP_CS_ALL_FALSE) {
++	    page->vmp_cs_tainted == VMP_CS_ALL_FALSE
++#if __arm64__
++	    && !fixup_skip_bitmap &&
++	    !cs_text_fixup_page_targeted(vnode, mo_offset) &&
++	    !cs_timebase_page_has_fixup(fixup_kva)
++#endif
++	    ) {
+ 		vnode_pager_cs_check_validation_bitmap(object->pager,
+ 		    mo_offset,
+ 		    CS_BITMAP_SET);
+diff --git a/osfmk/vm/vm_protos.h b/osfmk/vm/vm_protos.h
+--- a/osfmk/vm/vm_protos.h
++++ b/osfmk/vm/vm_protos.h
+@@ -286,6 +286,10 @@ extern boolean_t cs_validate_range(struct vnode *vp,
+     vm_size_t size,
+     unsigned *result);
+ extern uint32_t cs_text_fixup_page(struct vnode *vp, memory_object_offset_t page_offset, void *kva);
++extern bool cs_text_fixup_page_targeted(struct vnode *vp, memory_object_offset_t page_offset);
++#if __arm64__
++extern bool cs_timebase_page_has_fixup(const void *kva);
++#endif
+ 
+ /*
+  * Signatures with 16 KiB hash pages on 4 KiB pages, boot argument cs-lazy=1 (bsd/kern/ubc_subr.c): an original 16 KiB

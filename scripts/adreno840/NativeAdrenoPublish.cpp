@@ -220,7 +220,7 @@ volatile uint32_t native_adreno_fault_attribution[NativeAdrenoFaultVerdicts];
 }
 /* Every connection slot is a submit range of its own: its queues are [slot * NativeAdrenoAbiMaxQueues, + NativeAdrenoAbiMaxQueues) with
  * one reserved job slot on the ring (ARCHITECTURE 5.4), and recovery reports the ranges with work in flight as a 32-bit mask. */
-static_assert(unsigned(NativeAdrenoMaxClients)<=unsigned(NativeAdrenoSubmitRanges) && NativeAdrenoSubmitRanges<=32 &&
+static_assert(unsigned(NativeAdrenoMaxClients)<=unsigned(NativeAdrenoSubmitRanges) && NativeAdrenoSubmitRanges<=64 &&
               uint32_t(NativeAdrenoSubmitRangeQueues)==uint32_t(NativeAdrenoAbiMaxQueues),"one submit range per connection slot");
 
 class NativeAdrenoGpuPublished : public IOService {
@@ -1376,7 +1376,8 @@ extern "C" void native_adreno_recovery_begin(bool charge_culprit)
     if(!g.published)return;
     /* Halt first, under the ring lock: from here no submission reaches the ring, and the snapshot of the ranges with work in flight is
      * exact. Those connections lose their jobs: faults += 1 (Turnip sees the device lost for that process only), whatever the cause. */
-    uint32_t ranges=0,oldest=UINT32_MAX;
+    uint64_t ranges=0;
+    uint32_t oldest=UINT32_MAX;
     g.submit->halt(&ranges,&oldest);
     IOLockLock(g.lock);
     /* The culprit, only for a cause a client's job can produce (charge_culprit: the hang detector, CP_HW_ERROR, the software watchdog):
@@ -1395,8 +1396,8 @@ extern "C" void native_adreno_recovery_begin(bool charge_culprit)
     }
     bool any=false;
     for(unsigned s=0;s<NativeAdrenoMaxClients;++s)
-        if(ranges&(1u<<s))if(CoreBox *box=slotBox(s)) {box->status.noteFault();any=true;}
-    if((ranges&1u) && !slotBox(0)) {
+        if(ranges&(1ull<<s))if(CoreBox *box=slotBox(s)) {box->status.noteFault();any=true;}
+    if((ranges&1ull) && !slotBox(0)) {
         /* range 0 without a user connection is the kernel client's */
         if(g.kernel_client && g.kernel_client->box()) {g.kernel_client->box()->status.noteFault();any=true;}
         else if(g.kernel_orphan) {g.kernel_orphan->status.noteFault();any=true;}
@@ -1413,7 +1414,7 @@ extern "C" void native_adreno_recovery_end(bool recovered)
     }
     if(recovered) {
         /* The GPU was power cycled and the ring restarted: nothing of the outstanding jobs runs any more, so their references go. */
-        uint32_t abandoned=0;
+        uint64_t abandoned=0;
         if(g.submit->recover(&abandoned)!=kIOReturnSuccess)recovered=false;
     }
     if(!recovered) {

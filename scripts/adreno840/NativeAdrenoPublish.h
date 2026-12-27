@@ -43,7 +43,7 @@ class OSDictionary;
  * KaleidoscopePoster faulted 17 times when the wallpaper gallery opened (run 20261030-144045-m8-full-1). Thirty-two (2026-10-30
  * evening): MobileSMS faulted five times in CI::GLContext::init (run 20261030-213341-island-apps-1), an app the list did not name.
  * Each slot is also a submit range (NativeAdrenoSubmitRanges) with its own reserved job. */
-enum : unsigned {NativeAdrenoMaxClients=32,NativeAdrenoLargeSlots=3,NativeAdrenoListedSmallKeep4G=3,NativeAdrenoListedSmallKeep16G=4};
+enum : unsigned {NativeAdrenoMaxClients=64,NativeAdrenoLargeSlots=3,NativeAdrenoListedSmallKeep4G=3,NativeAdrenoListedSmallKeep16G=6};
 struct NativeAdrenoClientWindow {uint64_t start,bytes;};
 inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows4G[NativeAdrenoMaxClients]={
     {0x20000000ull,0x60000000ull},
@@ -53,18 +53,22 @@ inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows4G[NativeAdre
 inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows2G[NativeAdrenoMaxClients]={
     {0x20000000ull,0x40000000ull},{0x60000000ull,0x0AAA9000ull},{0x6AAA9000ull,0x0AAA9000ull},{0x75552000ull,0x0AAA9000ull}};
 inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows16G[NativeAdrenoMaxClients]={
-    {0x20000000ull,0x60000000ull},
-    {0x80000000ull,0x20000000ull},{0xA0000000ull,0x20000000ull},{0xC0000000ull,0x20000000ull},
-    {0xE0000000ull,0x1C000000ull},
-    {0x100000000ull,0x1C000000ull},{0x11C000000ull,0x1C000000ull},{0x138000000ull,0x1C000000ull},{0x154000000ull,0x1C000000ull},
-    {0x170000000ull,0x1C000000ull},{0x18C000000ull,0x1C000000ull},{0x1A8000000ull,0x1C000000ull},{0x1C4000000ull,0x1C000000ull},
-    {0x1E0000000ull,0x1C000000ull},
-    {0x200000000ull,0x1C000000ull},{0x21C000000ull,0x1C000000ull},{0x238000000ull,0x1C000000ull},{0x254000000ull,0x1C000000ull},
-    {0x270000000ull,0x1C000000ull},{0x28C000000ull,0x1C000000ull},{0x2A8000000ull,0x1C000000ull},{0x2C4000000ull,0x1C000000ull},
-    {0x2E0000000ull,0x1C000000ull},
-    {0x300000000ull,0x1C000000ull},{0x31C000000ull,0x1C000000ull},{0x338000000ull,0x1C000000ull},{0x354000000ull,0x1C000000ull},
-    {0x370000000ull,0x1C000000ull},{0x38C000000ull,0x1C000000ull},{0x3A8000000ull,0x1C000000ull},{0x3C4000000ull,0x1C000000ull},
-    {0x3E0000000ull,0x1FFFE000ull}};
+    {0x20000000ull,0x60000000ull},{0x80000000ull,0x20000000ull},{0xA0000000ull,0x20000000ull},{0xC0000000ull,0x20000000ull},
+    {0xE0000000ull,0x10000000ull},{0xF0000000ull,0x10000000ull},{0x100000000ull,0xC800000ull},{0x10C800000ull,0xC800000ull},
+    {0x119000000ull,0xC800000ull},{0x125800000ull,0xC800000ull},{0x132000000ull,0xC800000ull},{0x13E800000ull,0xC800000ull},
+    {0x14B000000ull,0xC800000ull},{0x157800000ull,0xC800000ull},{0x164000000ull,0xC800000ull},{0x170800000ull,0xC800000ull},
+    {0x17D000000ull,0xC800000ull},{0x189800000ull,0xC800000ull},{0x196000000ull,0xC800000ull},{0x1A2800000ull,0xC800000ull},
+    {0x1AF000000ull,0xC800000ull},{0x1BB800000ull,0xC800000ull},{0x1C8000000ull,0xC800000ull},{0x1D4800000ull,0xC800000ull},
+    {0x1E1000000ull,0xC800000ull},{0x1ED800000ull,0xC800000ull},{0x200000000ull,0xC800000ull},{0x20C800000ull,0xC800000ull},
+    {0x219000000ull,0xC800000ull},{0x225800000ull,0xC800000ull},{0x232000000ull,0xC800000ull},{0x23E800000ull,0xC800000ull},
+    {0x24B000000ull,0xC800000ull},{0x257800000ull,0xC800000ull},{0x264000000ull,0xC800000ull},{0x270800000ull,0xC800000ull},
+    {0x27D000000ull,0xC800000ull},{0x289800000ull,0xC800000ull},{0x296000000ull,0xC800000ull},{0x2A2800000ull,0xC800000ull},
+    {0x2AF000000ull,0xC800000ull},{0x2BB800000ull,0xC800000ull},{0x2C8000000ull,0xC800000ull},{0x2D4800000ull,0xC800000ull},
+    {0x2E1000000ull,0xC800000ull},{0x2ED800000ull,0xC800000ull},{0x300000000ull,0xE000000ull},{0x30E000000ull,0xE000000ull},
+    {0x31C000000ull,0xE000000ull},{0x32A000000ull,0xE000000ull},{0x338000000ull,0xE000000ull},{0x346000000ull,0xE000000ull},
+    {0x354000000ull,0xE000000ull},{0x362000000ull,0xE000000ull},{0x370000000ull,0xE000000ull},{0x37E000000ull,0xE000000ull},
+    {0x38C000000ull,0xE000000ull},{0x39A000000ull,0xE000000ull},{0x3A8000000ull,0xE000000ull},{0x3B6000000ull,0xE000000ull},
+    {0x3C4000000ull,0xE000000ull},{0x3D2000000ull,0xE000000ull},{0x3E0000000ull,0xE000000ull},{0x3EE000000ull,0x11FFE000ull}};
 /* Whether a table is page aligned, ordered and without overlap inside [base, end), and its slots without a window come after the
  * last one with a window. */
 constexpr bool NativeAdrenoClientWindowsValid(const NativeAdrenoClientWindow *windows,uint64_t base,uint64_t end)
@@ -86,7 +90,7 @@ static_assert(NativeAdrenoClientWindowsValid(NativeAdrenoClientWindows4G,0x20000
               NativeAdrenoClientWindows4G[0].bytes==0x60000000ull && !NativeAdrenoClientWindows4G[12].bytes &&
               NativeAdrenoClientWindows16G[NativeAdrenoMaxClients-1].start+NativeAdrenoClientWindows16G[NativeAdrenoMaxClients-1].bytes==
               0x3FFFFE000ull && NativeAdrenoClientWindows16G[0].bytes==0x60000000ull &&
-              NativeAdrenoLargeSlots<NativeAdrenoMaxClients && NativeAdrenoMaxClients<=32,"client windows");
+              NativeAdrenoLargeSlots<NativeAdrenoMaxClients && NativeAdrenoMaxClients<=64,"client windows");
 /* The table for the aperture the published DeviceInfo describes (va_start + va_size; 0 = none: the 4 GiB one): above 4 GiB the 16 GiB
  * table, above 2 GiB the 4 GiB one, else the 2 GiB one. */
 static inline const NativeAdrenoClientWindow *NativeAdrenoClientWindowsFor(uint64_t va_end)
@@ -121,11 +125,11 @@ static inline unsigned NativeAdrenoClientSlotAt(const NativeAdrenoClientWindow *
  * flight, an SQE prefetch into the kernel range is nobody's (R2 cp-zap), and the kernel's own client shares range 0 with slot 0. */
 enum NativeAdrenoFaultVerdict : uint32_t {NativeAdrenoFaultAlike,NativeAdrenoFaultApart,NativeAdrenoFaultUndecided,NativeAdrenoFaultPolled,
                                           NativeAdrenoFaultVerdicts};
-static inline NativeAdrenoFaultVerdict NativeAdrenoFaultVerdictFor(unsigned far_slot,bool sampled,bool known,uint32_t ranges)
+static inline NativeAdrenoFaultVerdict NativeAdrenoFaultVerdictFor(unsigned far_slot,bool sampled,bool known,uint64_t ranges)
 {
     if(!sampled)return NativeAdrenoFaultPolled;
     if(!known || !ranges || (ranges&(ranges-1)))return NativeAdrenoFaultUndecided;
-    return unsigned(__builtin_ctz(ranges))==far_slot?NativeAdrenoFaultAlike:NativeAdrenoFaultApart;
+    return unsigned(__builtin_ctzll(ranges))==far_slot?NativeAdrenoFaultAlike:NativeAdrenoFaultApart;
 }
 /* native_adreno_note_page_fault's attribution: the slot whose window holds far (windows null before the shell published: none) is the
  * one charged, as before M14; the verdict above, from the submit object's fence history (null: no answer), goes to
@@ -136,7 +140,7 @@ static inline unsigned NativeAdrenoFaultNote(const NativeAdrenoClientWindow *win
     uint32_t issued,bool sampled,volatile uint32_t *counts)
 {
     const unsigned slot=NativeAdrenoClientSlotAt(windows,far);
-    uint32_t ranges=0;
+    uint64_t ranges=0;
     const bool known=sampled && submit && submit->rangesInFlight(completed,issued,&ranges)==kIOReturnSuccess;
     const NativeAdrenoFaultVerdict verdict=NativeAdrenoFaultVerdictFor(slot,sampled,known,ranges);
     counts[verdict]=counts[verdict]+1;

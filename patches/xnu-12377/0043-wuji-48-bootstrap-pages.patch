@@ -1,0 +1,22 @@
+wuji: reserve 48 bootstrap pages for native 4 KiB XNU
+
+Apply after UniXNU native-4k-bootstrap-capacity.patch (which raises 16 -> 34).
+With two roots and two sets of 1 GiB chunks, a 16 GiB span may require 36+ pages.
+Keep start.s bounds checks and derive both assym.s and the array size from the same constant.
+
+diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -117,9 +117,9 @@
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
+ #elif !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-/* Native 4 KiB: two roots plus up to sixteen L2 pages per mapping (34 pages total,
+- * matching ARM_LARGE_MEMORY so optional 4K builds support >7 GiB RAM windows).
++/* wuji: V=P and KVA each consume a root and up to 17 L2 pages
++ * for a 16 GiB span. Leave room for slide and alignment.
+  */
+-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 48)
+ #else /* defined(ARM_LARGE_MEMORY) */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
+ #endif /* defined(ARM_LARGE_MEMORY) */

@@ -13,12 +13,12 @@ enum : size_t {NativeAdrenoSubmitMaxBuffers=128};
  * place of preemption, ARCHITECTURE 4.17). So a caller with nothing in flight always finds its own slot free and is never told Busy
  * for want of a slot. 32 ranges since 2026-10-30 (every app may be a Metal client); a recovery's range masks are 32 bits. */
 enum : uint32_t {
-    NativeAdrenoSubmitJobs=44,
-    NativeAdrenoSubmitRanges=32,
+    NativeAdrenoSubmitJobs=76,
+    NativeAdrenoSubmitRanges=64,
     NativeAdrenoSubmitRangeQueues=8,                       /* NativeAdrenoAbiMaxQueues: one client's queues */
     NativeAdrenoSubmitSharedJobs=NativeAdrenoSubmitJobs-NativeAdrenoSubmitRanges,
     NativeAdrenoSubmitRetryLimitUs=200000,                 /* the longest in-kernel wait for ring space (ARCHITECTURE 5.4) */
-    NativeAdrenoSubmitHistory=64,                          /* fences whose client range is remembered (page-fault attribution) */
+    NativeAdrenoSubmitHistory=128,                         /* fences whose client range is remembered (page-fault attribution) */
 };
 /* Internal status, never returned to user space: the ring has no room for this submission now and the caller has nothing in flight,
  * so it must not be told Busy (Turnip could only spin 64 x 100 us and then declare the device lost). The caller of submit() drops
@@ -147,7 +147,7 @@ public:
      * was in flight). kIOReturnUnsupported when the interval is longer than NativeAdrenoSubmitHistory or holds a fence this object
      * did not issue or no longer remembers (a kernel submission, an older numbering): nothing can be said then. Ring lock; thread
      * context only (the fault's bottom half). */
-    IOReturn rangesInFlight(uint32_t completed,uint32_t issued,uint32_t *ranges) const;
+    IOReturn rangesInFlight(uint32_t completed,uint32_t issued,uint64_t *ranges) const;
     /* M10 recovery (ARCHITECTURE 4.13.4). halt(): from now on submit() queues nothing (NativeAdrenoSubmitRetry without a retry
      * fence, or Busy for a range with a job in flight) until resume(); *ranges_in_flight gets bit r for every client range with a job
      * in flight at that moment, under the same lock, so no submission slips between the snapshot and the halt. recover(), after the
@@ -157,10 +157,10 @@ public:
      * in: the nearest one after the completed fence (on the one in-order ring, the job a hang stopped in), never a job the CP already
      * passed nor a poisoned commit's (fence 0, never issued); UINT32_MAX without such a job. A poisoned object retires nothing first,
      * so its passed jobs and the poisoned commit still count in *ranges_in_flight (recover() drops them). */
-    IOReturn halt(uint32_t *ranges_in_flight,uint32_t *oldest_range=nullptr);
+    IOReturn halt(uint64_t *ranges_in_flight,uint32_t *oldest_range=nullptr);
     void resume();
     bool halted() const {return __atomic_load_n(&halted_,__ATOMIC_ACQUIRE);}
-    IOReturn recover(uint32_t *abandoned_ranges);
+    IOReturn recover(uint64_t *abandoned_ranges);
     bool poisoned() const {return __atomic_load_n(&poisoned_,__ATOMIC_ACQUIRE);}
     size_t outstanding() const;
     NativeAdrenoSubmitStats stats() const {return stats_;}

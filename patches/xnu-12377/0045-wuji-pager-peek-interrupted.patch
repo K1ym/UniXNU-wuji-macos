@@ -1,0 +1,69 @@
+wuji: a signal during the page-in of a neighbouring part is no memory error
+
+On this 4 KiB kernel the shared region pager reads other 4 KiB parts of a 16 KiB fixup page
+through shared_region_pager_peek() (native-4k-shared-region-slide). When a signal interrupted
+such a read, vm_fault_page returned VM_FAULT_INTERRUPTED, peek made it KERN_MEMORY_ERROR, and
+the thread died of SIGBUS instead of taking its signal and faulting again.
+Adapted from yishisanren/wuji macos-0087 (vm_dyld_pager.c omitted: no dyld_pager_peek on 4a9aab7).
+
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+index 5371c32..174b4b0 100644
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -494,8 +494,11 @@ shared_region_pager_peek(
+ 	vm_prot_t prot;
+ 	kern_return_t error_code;
+ 	vm_fault_return_t vmfr;
++	struct vm_object_fault_info local_fault;
+ 
+ retry:
++	/* vm_fault_page moves the read-around window by the shadow offsets it walks: every fault starts from the caller's. */
++	local_fault = *fault_info;
+ 	vm_page_grab_prime();
+ 	vm_object_lock(object);
+ 	vm_object_paging_begin(object);
+@@ -503,23 +506,28 @@ retry:
+ 	prot = VM_PROT_READ;
+ 	page = VM_PAGE_NULL;
+ 	vmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,
+-	    &error_code, FALSE, fault_info, NULL);
++	    &error_code, FALSE, &local_fault, NULL);
+ 	switch (vmfr) {
+ 	case VM_FAULT_SUCCESS:
+ 		break;
+ 	case VM_FAULT_RETRY:
+ 		goto retry;
+ 	case VM_FAULT_MEMORY_SHORTAGE:
+-		if (vm_page_wait(fault_info->interruptible)) {
++		if (vm_page_wait(local_fault.interruptible)) {
+ 			goto retry;
+ 		}
+-		return KERN_RESOURCE_SHORTAGE;
++		OS_FALLTHROUGH;
++	case VM_FAULT_INTERRUPTED:
++		/* wuji (macos-0087): the thread takes its signal and faults again, as after an interrupted source fault below. */
++		return MACH_SEND_INTERRUPTED;
++	case VM_FAULT_BUSY:
++		return KERN_ALREADY_WAITING;
+ 	case VM_FAULT_SUCCESS_NO_VM_PAGE:
+ 		vm_object_paging_end(object);
+ 		vm_object_unlock(object);
+-		return KERN_MEMORY_ERROR;
++		OS_FALLTHROUGH;
+ 	default:
+-		return KERN_MEMORY_ERROR;
++		return error_code ? error_code : KERN_MEMORY_ERROR;
+ 	}
+ 	vm_object_t page_object = VM_PAGE_OBJECT(page);
+ 	const void *source = (const void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT);
+@@ -930,7 +938,9 @@ retry_src_fault:
+ 					top_page = VM_PAGE_NULL;
+ 				}
+ 				kr = shared_region_pager_slide_part(pager, dst_vaddr, offset_in_backing_object, slide_start_address, &fault_info);
+-				if (kr != KERN_SUCCESS) {
++				if (kr == MACH_SEND_INTERRUPTED || kr == KERN_ALREADY_WAITING) {
++					retval = kr;    /* no error of the cache: the fault is taken again */
++				} else if (kr != KERN_SUCCESS) {
+ 					if (panic_on_dyld_issue) {
+ 						panic("%s(): shared region 4 KiB part slide error %d", __func__, kr);
+ 					}
