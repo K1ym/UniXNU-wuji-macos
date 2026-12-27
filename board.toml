@@ -192,6 +192,8 @@ loader_inputs = true
 #    low-4 GiB DDR (+ BootServices via reclaim-bs=1), keeping SM8850 fixed DMA arenas reserved:
 #      0xB0000000..0xB8000000 (128 MiB): WCN7860 Wi-Fi Normal-NC DMA arena (overlaps DXE_Heap!)
 #      0xD0000000..0xD0070000 (448 KiB): AudioReach ADSP period/RPC DMA reserve
+packed_data_ramdisk = true
+persistent_data = true
 owned_memory_outside_ranges = 64
 owned_memory_outside_reserved = [
   "0xaf000000:0x10000", "0xaf100000:0x10000", "0xb0000000:0x8000000",
