@@ -23,6 +23,27 @@ is_pow2_u32(uint32_t v)
 
 /* ---- 0xB0000000 Normal-NC DMA Arena Allocator ---- */
 
+/* Zero Normal-NC / WriteCombine DMA memory without emitting DC ZVA (ESR 0x96000061 on SM8850). */
+static void
+wuji_wifi_zero_nc_dma(void *dst, size_t len)
+{
+	volatile uint8_t *p = (volatile uint8_t *)dst;
+	while (len > 0U && ((uintptr_t)p & 7U) != 0U) {
+		*p++ = 0U;
+		len--;
+	}
+	volatile uint64_t *q = (volatile uint64_t *)p;
+	while (len >= 8U) {
+		*q++ = 0ULL;
+		len -= 8U;
+	}
+	p = (volatile uint8_t *)q;
+	while (len > 0U) {
+		*p++ = 0U;
+		len--;
+	}
+}
+
 int
 wuji_wifi_dma_init(struct wuji_wifi_dma_arena *a,
                    void *cpu_va, uint64_t iova_base, uint32_t arena_bytes,
@@ -56,7 +77,7 @@ wuji_wifi_dma_init(struct wuji_wifi_dma_arena *a,
 		return -22;
 	}
 
-	memset(cpu_va, 0, arena_bytes);
+	wuji_wifi_zero_nc_dma(cpu_va, arena_bytes);
 	memset(blocks, 0, tbl_bytes);
 	/* Page 0 [0..4095] is permanently reserved as the DesignWare iMSI target sink. */
 	blocks[0].offset    = WUJI_WIFI_DMA_MSI_SINK_BYTES;
@@ -148,7 +169,7 @@ wuji_wifi_dma_alloc(struct wuji_wifi_dma_arena *a, size_t req_bytes,
 			a->peak_bytes = a->used_bytes;
 		}
 		a->live_allocs++;
-		memset(a->cpu_base + start, 0, n);
+		wuji_wifi_zero_nc_dma(a->cpu_base + start, n);
 		*cpu_out = a->cpu_base + start;
 		*bus_out = a->iova_base + (uint64_t)start;
 		return 0;

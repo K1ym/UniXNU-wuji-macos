@@ -566,6 +566,27 @@ setup_smmu_bypass(WujiAudioState *st)
 
 /* --- 0xD0000000 64 KiB Normal-NC DMA Buffer --- */
 
+/* Zero Normal-NC / WriteCombine DMA memory without emitting DC ZVA (bzero faults with ESR 0x96000061). */
+static void
+zero_nc_dma(void *dst, size_t len)
+{
+	volatile uint8_t *p = static_cast<volatile uint8_t *>(dst);
+	while (len > 0U && (reinterpret_cast<uintptr_t>(p) & 7U) != 0U) {
+		*p++ = 0U;
+		len--;
+	}
+	volatile uint64_t *q = reinterpret_cast<volatile uint64_t *>(p);
+	while (len >= 8U) {
+		*q++ = 0ULL;
+		len -= 8U;
+	}
+	p = reinterpret_cast<volatile uint8_t *>(q);
+	while (len > 0U) {
+		*p++ = 0U;
+		len--;
+	}
+}
+
 static bool
 setup_dma_buffer(WujiAudioState *st)
 {
@@ -583,7 +604,7 @@ setup_dma_buffer(WujiAudioState *st)
 		return false;
 	}
 	st->dmaVa = const_cast<uint8_t *>(st->dmaWin.va);
-	memset(st->dmaVa, 0, WUJI_AR_DMA_SIZE);
+	zero_nc_dma(st->dmaVa, WUJI_AR_DMA_SIZE);
 	st->dmaMapped = true;
 	return true;
 }
@@ -795,7 +816,7 @@ submit_period(WujiAudioState *st, uint64_t period_idx, bool force_silence)
 	uint8_t *slot_va = st->dmaVa + off;
 
 	if (force_silence) {
-		memset(slot_va, 0, st->dmaRing.period_bytes);
+		zero_nc_dma(slot_va, st->dmaRing.period_bytes);
 	} else if (st->toneRunning) {
 		int16_t tmp[WUJI_AUDIO_PERIOD_FRAMES * WUJI_AUDIO_CHANNELS];
 		st->tonePhase = wuji_audio_gen_tone_s16(tmp, WUJI_AUDIO_PERIOD_FRAMES,
@@ -824,7 +845,7 @@ submit_period(WujiAudioState *st, uint64_t period_idx, bool force_silence)
 			wuji_audio_service_stats[7] = (wuji_audio_service_stats[7] & ~0xFFFF) | (int32_t)peak;
 		}
 	} else {
-		memset(slot_va, 0, st->dmaRing.period_bytes);
+		zero_nc_dma(slot_va, st->dmaRing.period_bytes);
 	}
 
 #if defined(__aarch64__)
