@@ -39,6 +39,7 @@ extern "C" bool wuji_spmi_write_reboot_reason(uint8_t reason, uint8_t *old_out, 
 extern "C" void wuji_hw_probe_run_all(void);
 extern "C" void wuji_hw_probe_backlight_set(uint32_t level_12bit);
 extern "C" size_t wuji_backlight_format_diag(char *buf, size_t cap);
+extern "C" size_t wuji_battery_format_diag(char *buf, size_t cap);
 extern "C" void wuji_te_set_phase_us(uint32_t phase_us);
 extern "C" void wuji_te_present_stats(uint32_t *imm_out, uint32_t *def_out, uint32_t *phase_out);
 extern "C" void wuji_te_get_diag(uint32_t *hz_out, uint32_t *period_us_out, uint32_t *relocks_out);
@@ -209,6 +210,9 @@ struct WujiUsbCdcDriver {
 	struct wuji_usb_cmd_parser cmdParser;
 	struct wuji_log_ring ring;
 	thread_call_t     pollCall;
+	thread_call_t     asyncCmdCall;
+	volatile uint32_t asyncCmdBusy;
+	struct wuji_usb_cmd_result asyncCmd;
 };
 
 static WujiUsbCdcDriver gUsb;
@@ -680,6 +684,70 @@ psci_system_reset(void)
 }
 
 static void
+wuji_usb_async_cmd_cb(thread_call_param_t, thread_call_param_t)
+{
+	struct wuji_usb_cmd_result cmd = gUsb.asyncCmd;
+	switch (cmd.kind) {
+	case WUJI_CMD_WIFI: {
+		if (cmd.arg0 == 1) (void)wuji_wifi_stage1_probe();
+		else if (cmd.arg0 == 2) (void)wuji_wifi_stage2_bringup(2U);
+		else if (cmd.arg0 == 3) (void)wuji_wifi_stage2_bringup(3U);
+		else if (cmd.arg0 == 0) wuji_wifi_stage1_quiesce("cmd");
+		else if (cmd.arg0 == 10) {
+			(void)wuji_wifi_stage2_scan();
+			char sbuf[1024];
+			size_t sn = wuji_wifi_stage2_format_scan(sbuf, sizeof(sbuf));
+			if (sn > 0U) (void)wuji_log_ring_write(&gUsb.ring, sbuf, sn);
+		}
+		char wbuf[512];
+		size_t n = wuji_wifi_format_status(wbuf, sizeof(wbuf));
+		if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, wbuf, n);
+		break;
+	}
+	case WUJI_CMD_BT: {
+		if (cmd.arg0 >= 0) {
+			usb_dispatch_async_cmd(&cmd, "bt");
+		} else {
+			char bbuf[512];
+			size_t n = wuji_bt_format_status(bbuf, sizeof(bbuf));
+			if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, bbuf, n);
+		}
+		break;
+	}
+	case WUJI_CMD_VIB:
+		(void)wuji_haptics_cmd(cmd.text);
+		break;
+	case WUJI_CMD_AUDIO:
+		(void)wuji_audio_cmd(cmd.text);
+		break;
+	default:
+		break;
+	}
+	__atomic_store_n(&gUsb.asyncCmdBusy, 0U, __ATOMIC_RELEASE);
+}
+
+static void
+usb_dispatch_async_cmd(const struct wuji_usb_cmd_result *cmd, const char *label)
+{
+	if (!gUsb.asyncCmdCall) {
+		gUsb.asyncCmdCall = thread_call_allocate(wuji_usb_async_cmd_cb, nullptr);
+	}
+	if (!gUsb.asyncCmdCall) {
+		usb_ring_puts("\r\n[wuji-usb] async worker alloc failed\r\n");
+		return;
+	}
+	if (__atomic_exchange_n(&gUsb.asyncCmdBusy, 1U, __ATOMIC_ACQ_REL) != 0U) {
+		usb_ring_puts("\r\n[wuji-usb] busy (previous async cmd still running)\r\n");
+		return;
+	}
+	gUsb.asyncCmd = *cmd;
+	char msg[96];
+	snprintf(msg, sizeof(msg), "\r\n[wuji-usb] %s queued (async)\r\n", label);
+	usb_ring_puts(msg);
+	(void)thread_call_enter(gUsb.asyncCmdCall);
+}
+
+static void
 usb_handle_console_cmd(char ch)
 {
 	/* fix21: Read-only bare `bl` console status dump (zero changes to wuji_usb_cdc_proto.c). */
@@ -701,6 +769,20 @@ usb_handle_console_cmd(char ch)
 			} else {
 				usb_ring_puts("HW BL_SVC: unavailable");
 			}
+			usb_ring_puts("\r\n");
+			return;
+		}
+		if (bln == 3U &&
+		    (gUsb.cmdParser.line[0] == 'b' || gUsb.cmdParser.line[0] == 'B') &&
+		    (gUsb.cmdParser.line[1] == 'a' || gUsb.cmdParser.line[1] == 'A') &&
+		    (gUsb.cmdParser.line[2] == 't' || gUsb.cmdParser.line[2] == 'T')) {
+			gUsb.cmdParser.len = 0U;
+			gUsb.cmdParser.overflow = 0U;
+			char bbuf[320];
+			size_t bn = wuji_battery_format_diag(bbuf, sizeof(bbuf));
+			usb_ring_puts("\r\n");
+			if (bn > 0U) (void)wuji_log_ring_write(&gUsb.ring, bbuf, bn);
+			else usb_ring_puts("BAT: unavailable");
 			usb_ring_puts("\r\n");
 			return;
 		}
@@ -917,27 +999,21 @@ usb_handle_console_cmd(char ch)
 		break;
 	}
 	case WUJI_CMD_WIFI: {
-		if (cmd.arg0 == 1) (void)wuji_wifi_stage1_probe();
-		else if (cmd.arg0 == 2) (void)wuji_wifi_stage2_bringup(2U);
-		else if (cmd.arg0 == 3) (void)wuji_wifi_stage2_bringup(3U);
-		else if (cmd.arg0 == 0) wuji_wifi_stage1_quiesce("cmd");
-		else if (cmd.arg0 == 10) {
-			(void)wuji_wifi_stage2_scan();
-			char sbuf[1024];
-			size_t sn = wuji_wifi_stage2_format_scan(sbuf, sizeof(sbuf));
-			if (sn > 0U) (void)wuji_log_ring_write(&gUsb.ring, sbuf, sn);
+		if (cmd.arg0 >= 0) {
+			usb_dispatch_async_cmd(&cmd, "wifi");
+		} else {
+			char wbuf[512];
+			size_t n = wuji_wifi_format_status(wbuf, sizeof(wbuf));
+			if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, wbuf, n);
 		}
-		char wbuf[512];
-		size_t n = wuji_wifi_format_status(wbuf, sizeof(wbuf));
-		if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, wbuf, n);
 		break;
 	}
 	case WUJI_CMD_VIB: {
-		(void)wuji_haptics_cmd(cmd.text);
+		usb_dispatch_async_cmd(&cmd, "vib");
 		break;
 	}
 	case WUJI_CMD_AUDIO: {
-		(void)wuji_audio_cmd(cmd.text);
+		usb_dispatch_async_cmd(&cmd, "audio");
 		break;
 	}
 	case WUJI_CMD_ROT: {

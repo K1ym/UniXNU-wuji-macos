@@ -437,6 +437,51 @@ wuji_haptics_schedule_start(void)
 	}
 }
 
+static void
+haptics_bringup_thread(void *param, wait_result_t)
+{
+	WujiHapticsState *st = static_cast<WujiHapticsState *>(param);
+	const bool read_only = (st->bootMode == 1U);
+	int rc = wuji_haptics_hw_bringup(&st->hw, read_only);
+	if (rc != 0) {
+		wuji_boot_log("wuji: haptics: bringup(mode=%u) failed rc=%d (L=0x%04x R=0x%04x)\r\n",
+		              (unsigned)st->bootMode, rc, (unsigned)st->hw.left.chip_id, (unsigned)st->hw.right.chip_id);
+		unmap_all(st);
+		IOLockFree(st->lock);
+		IOFreeData(st, sizeof(WujiHapticsState));
+		thread_terminate(current_thread());
+	}
+
+	st->hwReady = true;
+	if (!read_only) {
+		if (kernel_thread_start(haptics_worker_entry, st, &st->worker) == KERN_SUCCESS) {
+			st->workerRunning = true;
+			thread_deallocate(st->worker);
+		}
+	}
+
+	publish_ioservice_nub(st);
+	__atomic_store_n(&gState, st, __ATOMIC_RELEASE);
+
+	wuji_boot_log("wuji: haptics: ready=%u mode=%u L=0x%04x(ram=%u) R=0x%04x(ram=%u) play=%u\r\n",
+	              (unsigned)st->hw.ready_mask, (unsigned)st->bootMode,
+	              (unsigned)st->hw.left.chip_id, st->hw.left.ram_loaded ? 1U : 0U,
+	              (unsigned)st->hw.right.chip_id, st->hw.right.ram_loaded ? 1U : 0U,
+	              (unsigned)st->playMode);
+
+	if (!read_only && st->workerRunning) {
+		uint32_t selftest = 0U;
+		PE_parse_boot_argn("wuji-haptics-selftest", &selftest, sizeof(selftest));
+		if (selftest != 0U) {
+			IOLockLock(st->lock);
+			st->hasPendingSelftest = true;
+			IOLockUnlock(st->lock);
+			thread_wakeup((event_t)&gWakeTok);
+		}
+	}
+	thread_terminate(current_thread());
+}
+
 extern "C" void
 wuji_haptics_start(void)
 {
@@ -495,43 +540,14 @@ wuji_haptics_start(void)
 
 	wuji_haptics_hw_init_struct(&st->hw, &hw_ops);
 
-	const bool read_only = (mode == 1U);
-	int rc = wuji_haptics_hw_bringup(&st->hw, read_only);
-	if (rc != 0) {
-		wuji_boot_log("wuji: haptics: bringup(mode=%u) failed rc=%d (L=0x%04x R=0x%04x)\r\n",
-		              (unsigned)mode, rc, (unsigned)st->hw.left.chip_id, (unsigned)st->hw.right.chip_id);
+	thread_t bt = nullptr;
+	if (kernel_thread_start(haptics_bringup_thread, st, &bt) == KERN_SUCCESS) {
+		thread_deallocate(bt);
+	} else {
+		wuji_boot_log("wuji: haptics: bringup thread alloc failed\r\n");
 		unmap_all(st);
 		IOLockFree(st->lock);
 		IOFreeData(st, sizeof(WujiHapticsState));
-		return;
-	}
-
-	st->hwReady = true;
-	if (!read_only) {
-		if (kernel_thread_start(haptics_worker_entry, st, &st->worker) == KERN_SUCCESS) {
-			st->workerRunning = true;
-			thread_deallocate(st->worker);
-		}
-	}
-
-	publish_ioservice_nub(st);
-	__atomic_store_n(&gState, st, __ATOMIC_RELEASE);
-
-	wuji_boot_log("wuji: haptics: ready=%u mode=%u L=0x%04x(ram=%u) R=0x%04x(ram=%u) play=%u\r\n",
-	              (unsigned)st->hw.ready_mask, (unsigned)st->bootMode,
-	              (unsigned)st->hw.left.chip_id, st->hw.left.ram_loaded ? 1U : 0U,
-	              (unsigned)st->hw.right.chip_id, st->hw.right.ram_loaded ? 1U : 0U,
-	              (unsigned)st->playMode);
-
-	if (!read_only && st->workerRunning) {
-		uint32_t selftest = 0U;
-		PE_parse_boot_argn("wuji-haptics-selftest", &selftest, sizeof(selftest));
-		if (selftest != 0U) {
-			IOLockLock(st->lock);
-			st->hasPendingSelftest = true;
-			IOLockUnlock(st->lock);
-			thread_wakeup((event_t)&gWakeTok);
-		}
 	}
 }
 

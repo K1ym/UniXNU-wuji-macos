@@ -53,6 +53,26 @@ extern "C" {
 #include "wuji_wifi_net.h"
 #include "wuji_wifi_stage2.h"
 
+#ifndef WUJI_WIFI_ETHERNET
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#define WUJI_WIFI_ETHERNET 1
+#else
+#define WUJI_WIFI_ETHERNET 1
+#endif
+#endif
+
+#if WUJI_WIFI_ETHERNET
+extern "C" {
+bool    wuji_ethernet_wifi_attach(int (*output)(mbuf_t),
+                                  int (*request)(unsigned long, void *),
+                                  int (*kernelRequest)(unsigned long, void *, void *, uint32_t));
+void    wuji_ethernet_wifi_detach(void);
+void    wuji_ethernet_wifi_link(bool up);
+void    wuji_ethernet_wifi_speed(uint64_t bps);
+ifnet_t wuji_ethernet_ifnet(void);
+}
+#endif
+
 static_assert(sizeof(wuji_apple80211req) == 40U &&
               __builtin_offsetof(wuji_apple80211req, req_data) == 32U,
               "apple80211req ABI");
@@ -168,6 +188,7 @@ enum {
 	kAssocBadKey  = 21,
 };
 
+#if !WUJI_WIFI_ETHERNET
 struct RingMeta {
 	uint32_t write_idx;
 	uint32_t read_idx;
@@ -176,6 +197,7 @@ struct RingMeta {
 };
 
 static constexpr unsigned kMaxUcClients = 16U;
+#endif
 
 ifnet_t              gIf = nullptr;
 uint8_t              gMac[6];
@@ -224,7 +246,9 @@ wuji_wifi_pkt_stats gPktsOut{};
 uint32_t gLoggedMask[8];
 
 /* Forward declaration for IO80211APIUserClient registry */
+#if !WUJI_WIFI_ETHERNET
 void pushUcEvent(uint32_t code, const void *payload, uint16_t len);
+#endif
 errno_t ifIoctl(ifnet_t ifp, unsigned long cmd, void *data);
 
 const ifnet_t kKernelRequest = reinterpret_cast<ifnet_t>(static_cast<uintptr_t>(1));
@@ -269,12 +293,26 @@ void postEvent(uint32_t code, const void *payload, size_t length) {
 		if (code == kEvScanDone) sScanEvLogged++;
 		netLog(6, "event %u len=%u -> %d", code, static_cast<unsigned>(length), rc);
 	}
+#if !WUJI_WIFI_ETHERNET
 	if (length <= 1024U) {
 		pushUcEvent(code, payload, static_cast<uint16_t>(length));
 	}
+#endif
 }
 
 void postLink(bool up) {
+#if WUJI_WIFI_ETHERNET
+	if (!gIf) gIf = wuji_ethernet_ifnet();
+	const int8_t next = up ? 1 : 0;
+	if (gLastLinkUp == next) {
+		if (up && gLinkUpMs == 0ULL) gLinkUpMs = continuousMs();
+		return;
+	}
+	gLastLinkUp = next;
+	gLinkUpMs = up ? continuousMs() : 0ULL;
+	wuji_ethernet_wifi_link(up);
+	return;
+#else
 	if (!gIf) return;
 	const int8_t next = up ? 1 : 0;
 	if (gLastLinkUp == next) {
@@ -301,6 +339,7 @@ void postLink(bool up) {
 	msg.dv[0].data_length = sizeof(payload);
 	msg.dv[0].data_ptr    = &payload;
 	(void)wuji_kev_post(&msg);
+#endif
 }
 
 void postRssiChanged(int32_t rssiDbm) {
@@ -488,6 +527,11 @@ void onLinkUpdate(const nw_wifi_status *status) {
 	ev.rssi  = status->signal_dbm;
 	ev.noise = static_cast<uint16_t>(-95);
 	ev.snr   = static_cast<uint16_t>(status->signal_dbm > -95 ? status->signal_dbm + 95 : 0);
+#if WUJI_WIFI_ETHERNET
+	if (status->tx_rate_100kbps) {
+		wuji_ethernet_wifi_speed(static_cast<uint64_t>(status->tx_rate_100kbps) * 100000ULL);
+	}
+#endif
 	postEvent(kEvLinkChanged, &ev, sizeof(ev));
 	postRssiChanged(status->signal_dbm);
 }
@@ -603,6 +647,9 @@ void freeMbufChain(mbuf_t m) {
 }
 
 void flushRx() {
+#if WUJI_WIFI_ETHERNET
+	if (!gIf) gIf = wuji_ethernet_ifnet();
+#endif
 	if (!gRxHead || !gIf) return;
 	mbuf_t pkts = gRxHead;
 	uint32_t count = gRxPendingPkts;
@@ -611,10 +658,15 @@ void flushRx() {
 	gRxPendingPkts  = 0U;
 	gRxPendingBytes = 0U;
 
+#if WUJI_WIFI_ETHERNET
+	(void)bytes;
+	errno_t err = ifnet_input(gIf, pkts, nullptr);
+#else
 	struct ifnet_stat_increment_param inc{};
 	inc.packets_in = count;
 	inc.bytes_in   = bytes;
 	errno_t err = ifnet_input(gIf, pkts, &inc);
+#endif
 	if (err != 0) {
 		__atomic_fetch_add(&gRxErrors, count, __ATOMIC_RELAXED);
 		gRxLastError = err;
@@ -642,6 +694,9 @@ mbuf_t allocRxMbuf(size_t len) {
 }
 
 void onRxPacket(void *ctx, size_t length, nw_packet_reader reader) {
+#if WUJI_WIFI_ETHERNET
+	if (!gIf) gIf = wuji_ethernet_ifnet();
+#endif
 	if (!gIf || length < 14U) return;
 	constexpr size_t kAlign = 2U;
 	mbuf_t m = allocRxMbuf(length + kAlign);
@@ -727,12 +782,16 @@ errno_t ifOutput(ifnet_t, mbuf_t m) {
 	size_t len = mbuf_pkthdr_len(m);
 	if (len >= 14U && len <= 2000U) {
 		noteMbuf(m, len, true);
-		/* Tap outbound BPF before transferring mbuf ownership to async TX worker. */
+#if !WUJI_WIFI_ETHERNET
+		/* On macOS (WUJI_WIFI_ETHERNET), IONetworkInterface already feeds outbound BPF. */
 		if (gIf) bpf_tap_out(gIf, DLT_EN10MB, m, nullptr, 0U);
+#endif
 		int txRc = nw_wifi_tx_packet(m, len, mbufReadCb, mbufReleaseCb);
 		if (txRc == 0) {
 			__atomic_fetch_add(&gTxFrames, 1U, __ATOMIC_RELAXED);
+#if !WUJI_WIFI_ETHERNET
 			if (gIf) ifnet_stat_increment_out(gIf, 1U, static_cast<uint32_t>(len), 0U);
+#endif
 			wuji_wifi_stage2_wake();
 			return 0;
 		}
@@ -740,12 +799,20 @@ errno_t ifOutput(ifnet_t, mbuf_t m) {
 		if (refused < 8U) {
 			netLog(6, "tx refused (%d) len=%zu", txRc, len);
 		}
+		mbuf_freem(m);
+		return (txRc == ENOMEM || txRc == EINVAL) ? txRc : ENOBUFS;
 	}
 	mbuf_freem(m);
-	return 0;
+	return EINVAL;
 }
 
+#if WUJI_WIFI_ETHERNET
+int wifiEthOutput(mbuf_t m) {
+	return ifOutput(nullptr, m);
+}
+#else
 void ifEventStub(ifnet_t, const struct kev_msg *) {}
+#endif
 
 /* ---- Apple80211 Ioctl Helpers & Wire Dispatch ---- */
 
@@ -1342,6 +1409,23 @@ errno_t ifIoctl(ifnet_t ifp, unsigned long cmd, void *data) {
 	}
 }
 
+#if WUJI_WIFI_ETHERNET
+int wifiIoctlBridge(unsigned long cmd, void *data) {
+	return ifIoctl(nullptr, cmd, data);
+}
+
+int wifiKernelRequestBridge(unsigned long cmd, void *reqBuf, void *dataBuf, uint32_t dataLen) {
+	if (!reqBuf) return EINVAL;
+	auto *rq = static_cast<wuji_apple80211req *>(reqBuf);
+	rq->req_kernel = 1U;
+	rq->req_len    = dataLen;
+	rq->req_data   = (dataLen > 0U && dataBuf)
+	    ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(dataBuf))
+	    : 0ULL;
+	return ifIoctl(kKernelRequest, cmd, rq);
+}
+#endif
+
 const struct nw_wifi_events kNetEvents = {
 	onScanDone,
 	onConnectDone,
@@ -1354,7 +1438,8 @@ const struct nw_wifi_events kNetEvents = {
 
 }  // namespace
 
-/* ---- Native IOKit Classes (Late-Init Registered via __GLOBAL__sub_I_wuji_wifi_net.cpp) ---- */
+#if !WUJI_WIFI_ETHERNET
+/* ---- Legacy iPadOS Native IOKit Classes ---- */
 
 class IO80211APIUserClient : public IOUserClient {
 	OSDeclareDefaultStructors(IO80211APIUserClient);
@@ -1808,6 +1893,8 @@ void publishRegistry(const char *ifname) {
 
 }  // namespace
 
+#endif  // !WUJI_WIFI_ETHERNET
+
 extern "C" {
 
 void wuji_wifi_net_start(const uint8_t mac[6]) {
@@ -1816,6 +1903,27 @@ void wuji_wifi_net_start(const uint8_t mac[6]) {
 	if (!gLockGrp) gLockGrp = lck_grp_alloc_init("wuji-wifi-net", LCK_GRP_ATTR_NULL);
 	if (!gNetLock && gLockGrp) gNetLock = lck_mtx_alloc_init(gLockGrp, LCK_ATTR_NULL);
 	if (!gCachedScanCall) gCachedScanCall = thread_call_allocate(cachedScanDoneCb, nullptr);
+#if WUJI_WIFI_ETHERNET
+	bool attached = false;
+	for (unsigned waited = 0U; waited < 30000U; waited += 100U) {
+		if (wuji_ethernet_wifi_attach(wifiEthOutput, wifiIoctlBridge, wifiKernelRequestBridge)) {
+			attached = true;
+			break;
+		}
+		IOSleep(100);
+	}
+	if (!attached) {
+		netLog(3, "WujiEthernet en0 attach timeout (30s)");
+		return;
+	}
+	gIf = wuji_ethernet_ifnet();
+	gLastLinkUp = -1;
+	nw_wifi_set_events(&kNetEvents);
+	gStarted = true;
+	netLog(6, "bridged onto WujiEthernet en0 (ifp=%p) MAC=%02x:%02x:%02x:%02x:%02x:%02x",
+	       gIf, gMac[0], gMac[1], gMac[2], gMac[3], gMac[4], gMac[5]);
+	return;
+#else
 	if (gIf != nullptr) {
 		ifnet_set_lladdr(gIf, gMac, 6U);
 		ifnet_set_flags(gIf, IFF_UP, IFF_UP);
@@ -1881,6 +1989,7 @@ void wuji_wifi_net_start(const uint8_t mac[6]) {
 	gStarted = true;
 	netLog(6, "en0 up MAC=%02x:%02x:%02x:%02x:%02x:%02x",
 	       gMac[0], gMac[1], gMac[2], gMac[3], gMac[4], gMac[5]);
+#endif
 }
 
 void wuji_wifi_net_stop(void) {
@@ -1888,6 +1997,9 @@ void wuji_wifi_net_stop(void) {
 	gStarted = false;
 	cancelPendingScan(false);
 	postLink(false);
+#if WUJI_WIFI_ETHERNET
+	wuji_ethernet_wifi_detach();
+#endif
 	freeMbufChain(gRxHead);
 	gRxHead = gRxTail = nullptr;
 	freeMbufChain(gRxSpare);
@@ -1895,6 +2007,9 @@ void wuji_wifi_net_stop(void) {
 }
 
 void wuji_wifi_net_poll(void) {
+#if WUJI_WIFI_ETHERNET
+	if (gStarted && !gIf) gIf = wuji_ethernet_ifnet();
+#endif
 	if (!gStarted || __atomic_load_n(&gScanning, __ATOMIC_ACQUIRE) == 0U) return;
 	uint64_t now = continuousMs();
 	bool timedOut = false;

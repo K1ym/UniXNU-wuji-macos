@@ -1,251 +1,401 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Native iPadOS 27 IOPMPowerSource battery driver for Lenovo Legion Y700 Wuji (SM8850).
-// Reads live VPH_PWR battery voltage via PMK8850 SPMI ADC5 Gen4 (vadc@9000, ch 0x18e pmh0101_vph_pwr)
-// using the exact register handshake disassembled from stock SM8850 qcom-spmi-adc5-gen3.ko.
-// Strict safety gates:
-//   - Only initiates VADC writes when vadc@9000 APID is HLOS-owned (owner == 0).
-//   - Only registers IOPMPowerSource after obtaining a plausible Li-Ion voltage (2800..4600 mV),
-//     so an unavailable/SOCCP-owned VADC NEVER reports a bogus 0% critical shutdown!
-// Controlled by boot-arg battery=1 (default on; battery=0 disables completely).
+// Native macOS 27.3 IOPMPowerSource battery & charging driver for Lenovo Legion Y700 Wuji (SM8850).
+// Primary source: SM8850 SOCCP PMIC GLINK ("PMIC_RTR_SOCCP_APPS", Qualcomm qti_ids battmgr)
+//   -> real SOC %, IsCharging, ExternalConnected, AppleRawExternalConnected, Voltage (mV),
+//      Amperage (mA), Temperature (0.01 C), CycleCount, TimeRemaining, and USB-C AdapterDetails.
+// Automatic fallback: PMK8850 SPMI ADC5 Gen4 VPH_PWR voltage estimator if SOCCP GLINK does not
+//   report a valid reading within 12 s (never publishes bogus 0% critical shutdown).
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
+#include <string.h>
 #include "wuji_hw_probes.h"
+#include "wuji_soccp.h"
+#include "wuji_battmgr.h"
 
 extern "C" bool wuji_spmi_find_periph(uint8_t sid, uint8_t pid, int32_t *apid_out, uint8_t *owner_out);
 extern "C" bool wuji_spmi_read_bytes(uint8_t sid, uint8_t pid, uint8_t reg_off, uint8_t *buf, size_t len);
 extern "C" bool wuji_spmi_write_bytes(uint8_t sid, uint8_t pid, uint8_t reg_off, const uint8_t *buf, size_t len);
+extern "C" __attribute__((format(printf, 1, 2))) void wuji_boot_log(const char *fmt, ...);
 
 namespace {
-constexpr uint8_t  kVadcSid        = 0U;    /* PMK8850 */
-constexpr uint8_t  kVadcPid        = 0x90U; /* vadc@9000 (SDAM0) */
-constexpr uint8_t  kVphTargetSid   = 1U;    /* PMH0101 */
-constexpr uint8_t  kVphTargetCh    = 0x8EU; /* pmh0101_vph_pwr (0x18e) */
-constexpr uint32_t kPollMs         = 15000U;
-constexpr uint32_t kDesignMah      = 7600U; /* Lenovo Legion Y700 TB324ZC nominal dual-cell/1S pack */
 
-volatile int32_t  gBatStage    = 0;     /* 0=off, 1=probing, 2=non-hlos-owner, 3=hs-fail, 4=published */
-volatile int32_t  gVadcApid    = -1;
-volatile uint32_t gVadcOwner   = 0xFFU;
-volatile uint32_t gLastRawCode = 0U;
-volatile uint32_t gLastMv      = 0U;
-volatile uint32_t gLastPct     = 0U;
-volatile uint32_t gReadOk      = 0U;
-volatile uint32_t gReadErr     = 0U;
-volatile uint32_t gLastHsRegs  = 0U;    /* (r45 << 8) | rE5 diagnostic */
-volatile uint32_t gLastFailStep = 0U;   /* 0=ok, 1=find, 2=own, 3=hs, 4=rd4F, 5=wr4F, 6=wrE5, 7=eoc, 8=rd5C, 9=0x8000, 10=rng */
-volatile uint32_t gLastEocReg  = 0U;
+constexpr uint8_t  kVadcSid        = 0U;
+constexpr uint8_t  kVadcPid        = 0x90U;
+constexpr uint8_t  kVphTargetSid   = 1U;
+constexpr uint8_t  kVphTargetCh    = 0x8EU;
+constexpr uint32_t kPollMs         = 30000U;
+constexpr uint32_t kReqTimeoutMs   = 2000U;
+constexpr uint32_t kFallbackMs     = 12000U;
+constexpr uint32_t kDesignMah      = 7600U;
+constexpr unsigned kRxRingSlots    = 16U;
+constexpr uint32_t kRxMaxMsg       = 256U;
 
-static bool read_vph_pwr_mv(uint32_t *mv_out, uint16_t *code_out) {
+volatile int32_t  gBatStage    = 0;     /* 0=off, 1=probing, 2=vadc-fallback, 4=soccp-live */
+volatile int32_t  gLastPct     = -1;
+volatile int32_t  gLastMv      = 0;
+volatile int32_t  gLastMa      = 0;
+volatile int32_t  gLastTemp    = 0;
+volatile int32_t  gLastExt     = 0;
+volatile int32_t  gLastChg     = 0;
+volatile int32_t  gLastWatts   = 0;
+volatile int32_t  gLastCycles  = 0;
+volatile uint32_t gSoccpCycles = 0U;
+volatile uint32_t gSoccpNotifs = 0U;
+volatile uint32_t gSoccpErrs   = 0U;
+volatile uint32_t gVadcOk      = 0U;
+volatile uint32_t gVadcErr     = 0U;
+
+static bool vadcReadVphMv(uint32_t *mvOut) {
 	int32_t apid = -1;
 	uint8_t owner = 0xFFU;
-	if (!wuji_spmi_find_periph(kVadcSid, kVadcPid, &apid, &owner)) {
-		__atomic_store_n(&gVadcApid, -1, __ATOMIC_RELAXED);
-		__atomic_store_n(&gVadcOwner, 0xFFU, __ATOMIC_RELAXED);
-		__atomic_store_n(&gLastFailStep, 1U, __ATOMIC_RELAXED);
+	if (!wuji_spmi_find_periph(kVadcSid, kVadcPid, &apid, &owner) || owner != 0U) {
 		return false;
 	}
-	__atomic_store_n(&gVadcApid, apid, __ATOMIC_RELAXED);
-	__atomic_store_n(&gVadcOwner, (uint32_t)owner, __ATOMIC_RELAXED);
-	if (owner != 0U) {
-		__atomic_store_n(&gBatStage, 2, __ATOMIC_RELEASE);
-		__atomic_store_n(&gLastFailStep, 2U, __ATOMIC_RELAXED);
+	uint8_t r45 = 0U, rE5 = 0U;
+	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x45U, &r45, 1U) ||
+	    !wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0xE5U, &rE5, 1U) ||
+	    (r45 != 0U || rE5 != 0U)) {
 		return false;
 	}
+	uint8_t seq = 0U;
+	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x4FU, &seq, 1U)) return false;
+	uint8_t params[12] = {
+		kVphTargetCh, kVphTargetSid, 0x00U, 0x10U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		static_cast<uint8_t>(seq + 1U)
+	};
+	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x44U, params, sizeof(params))) return false;
+	uint8_t trig = 1U;
+	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0xE5U, &trig, 1U)) return false;
 
-	/* 1. adc5_gen3_poll_wait_hs: wait until SDAM_READY (0x45)==1 && TRIG_SET (0xE5)==0 (<= 30 ms) */
-	uint8_t r45 = 0xFFU, rE5 = 0xFFU;
-	bool ready = false;
-	for (unsigned i = 0; i < 150U; i++) {
-		if (wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x45U, &r45, 1U) &&
-		    wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0xE5U, &rE5, 1U)) {
-			if (r45 == 0x01U && rE5 == 0x00U) {
-				ready = true;
-				break;
-			}
-		}
-		IODelay(200);
-	}
-	__atomic_store_n(&gLastHsRegs, ((uint32_t)r45 << 8) | (uint32_t)rE5, __ATOMIC_RELAXED);
-	if (!ready) {
-		__atomic_store_n(&gBatStage, 3, __ATOMIC_RELEASE);
-		__atomic_store_n(&gLastFailStep, 3U, __ATOMIC_RELAXED);
-		return false;
-	}
-
-	/* 2. adc5_gen3_do_conversion (verified bit-exact from stock SM8850 qcom-spmi-adc5-gen3.ko):
-	 *   0x4F: (bus_id=0 << 5) | (sid=1 PMH0101) = 0x01
-	 *   0x50: 0x80 (enable), 0x51: 0x01 (single channel)
-	 *   0x52: (prev & ~0x3C) | (cal_method=2 ABSOLUTE << 4) | (decimation=2 << 2) => | 0x28
-	 *   0x53: (prev & 0x78) | (avg=0) | 0x80
-	 *   0x54: 0x8E (pmh0101_vph_pwr channel)
-	 *   0x55: (prev & 0xF0) | (hw_settle=0) */
-	uint8_t cfg[7];
-	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x4FU, cfg, sizeof(cfg))) {
-		__atomic_store_n(&gLastFailStep, 4U, __ATOMIC_RELAXED);
-		return false;
-	}
-	cfg[0] = (uint8_t)(kVphTargetSid & 0x1FU);       /* 0x4F: bus_id=0, SID=1 (PMH0101) */
-	cfg[1] = 0x80U;                                  /* 0x50: enable */
-	cfg[2] = 0x01U;                                  /* 0x51: single channel */
-	cfg[3] = (uint8_t)((cfg[3] & ~0x3CU) | 0x28U);   /* 0x52: cal=2 (ABS), decim=2 (840) */
-	cfg[4] = (uint8_t)((cfg[4] & 0x78U) | 0x80U);    /* 0x53: avg=0, bit7=1 */
-	cfg[5] = kVphTargetCh;                           /* 0x54: channel 0x8E */
-	cfg[6] = (uint8_t)(cfg[6] & 0xF0U);              /* 0x55: hw_settle=0 */
-
-	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x4FU, cfg, sizeof(cfg))) {
-		__atomic_store_n(&gLastFailStep, 5U, __ATOMIC_RELAXED);
-		return false;
-	}
-	uint8_t trig = 0x01U;
-	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0xE5U, &trig, 1U)) {
-		__atomic_store_n(&gLastFailStep, 6U, __ATOMIC_RELAXED);
-		return false;
-	}
-
-	/* 3. Poll EOC status bit 0 at 0x4A (<= 150 ms) */
-	bool done = false;
-	uint8_t last_st = 0U;
-	for (unsigned i = 0; i < 750U; i++) {
-		if (wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x4AU, &last_st, 1U) && (last_st & 0x01U)) {
-			done = true;
+	bool eoc = false;
+	for (unsigned i = 0U; i < 60U; ++i) {
+		IODelay(250);
+		uint8_t st = 0U;
+		if (wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x5CU, &st, 1U) && (st & 0x01U)) {
+			eoc = true;
 			break;
 		}
-		IODelay(200);
 	}
-	__atomic_store_n(&gLastEocReg, (uint32_t)last_st, __ATOMIC_RELAXED);
-
-	uint8_t raw[2] = { 0U, 0U };
-	bool read_ok = done && wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x5CU, raw, 2U);
-
-	/* 4. Clear completion flags cleanly (0x4B=1, 0x50=0, 0xE5=1) */
-	uint8_t one = 0x01U, zero = 0x00U;
-	(void)wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x4BU, &one, 1U);
-	(void)wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x50U, &zero, 1U);
-	(void)wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0xE5U, &one, 1U);
-
-	if (!done) {
-		__atomic_store_n(&gLastFailStep, 7U, __ATOMIC_RELAXED);
-		return false;
-	}
-	if (!read_ok) {
-		__atomic_store_n(&gLastFailStep, 8U, __ATOMIC_RELAXED);
-		return false;
-	}
-	uint16_t code = (uint16_t)((uint16_t)raw[0] | ((uint16_t)raw[1] << 8));
-	uint32_t mv = wuji_adc5_gen4_code_to_vph_mv(code);
-	__atomic_store_n(&gLastRawCode, (uint32_t)code, __ATOMIC_RELAXED);
-	if (code_out) *code_out = code;
-	if (mv_out)   *mv_out   = mv;
-	if (code == 0x8000U) {
-		__atomic_store_n(&gLastFailStep, 9U, __ATOMIC_RELAXED);
-		return false;
-	}
-	if (mv < 2800U || mv > 4600U) {
-		__atomic_store_n(&gLastMv, mv, __ATOMIC_RELAXED);
-		__atomic_store_n(&gLastFailStep, 10U, __ATOMIC_RELAXED);
-		return false;
-	}
-	__atomic_store_n(&gLastFailStep, 0U, __ATOMIC_RELAXED);
+	if (!eoc) return false;
+	uint8_t data[2] = { 0U, 0U };
+	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x5DU, data, 2U)) return false;
+	uint16_t raw = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
+	if (raw == 0x8000U) return false;
+	uint32_t mv = wuji_vph_code_to_mv(raw);
+	if (mv < 2800U || mv > 4600U) return false;
+	*mvOut = mv;
 	return true;
 }
-} /* namespace */
+
+}  // namespace
 
 class WujiBattery : public IOPMPowerSource {
 	OSDeclareDefaultStructors(WujiBattery)
-	IOWorkLoop *loop = nullptr;
-	IOTimerEventSource *pollTimer = nullptr;
-	bool published = false;
-	uint32_t mvHist[8] = {};
-	uint32_t mvCount = 0;
-	int32_t  lastPubPct = -1;
+	IOWorkLoop             *wl = nullptr;
+	IOTimerEventSource     *pollTimer = nullptr;
+	IOTimerEventSource     *reqTimer = nullptr;
+	IOTimerEventSource     *fallbackTimer = nullptr;
+	IOInterruptEventSource *rxEvent = nullptr;
+	WujiSoccpChannel       *chan = nullptr;
+	ShengBattmgr            bm = {};
+	bool                    published = false;
+	bool                    soccpLive = false;
+	volatile int            chanUp = 0;
+	int32_t                 chargeAvgMa = 0;
+	bool                    draining = false;
 
-	void setNumProp(const char *key, uint64_t val) {
-		const OSSymbol *sym = OSSymbol::withCString(key);
-		OSNumber *n = OSNumber::withNumber(val, 32);
-		if (sym && n) setPSProperty(sym, n);
-		OSSafeReleaseNULL(n);
+	struct RxSlot {
+		uint32_t len;
+		uint8_t  data[kRxMaxMsg];
+	};
+	RxSlot           *rxRing = nullptr;
+	volatile uint32_t rxHead = 0U;
+	volatile uint32_t rxTail = 0U;
+
+	void setFlagProp(const char *name, bool val) {
+		const OSSymbol *sym = OSSymbol::withCString(name);
+		if (sym) {
+			setPSProperty(sym, val ? kOSBooleanTrue : kOSBooleanFalse);
+			sym->release();
+		}
+	}
+	void setNumProp(const char *name, int64_t val) {
+		const OSSymbol *sym = OSSymbol::withCString(name);
+		OSNumber *num = OSNumber::withNumber(static_cast<unsigned long long>(val), 32);
+		if (sym && num) setPSProperty(sym, num);
+		OSSafeReleaseNULL(num);
 		OSSafeReleaseNULL(sym);
 	}
 
-	void sampleAndPublish() {
-		uint32_t mv = 0U;
-		uint16_t code = 0U;
-		if (!read_vph_pwr_mv(&mv, &code)) {
-			__atomic_fetch_add(&gReadErr, 1U, __ATOMIC_RELAXED);
-			return;
+	static void soccpStateThunk(void *ctx, int up) {
+		auto *self = static_cast<WujiBattery *>(ctx);
+		__atomic_store_n(&self->chanUp, up, __ATOMIC_RELEASE);
+		if (self->rxEvent) self->rxEvent->interruptOccurred(nullptr, nullptr, 0);
+	}
+
+	static void soccpRecvThunk(void *ctx, const uint8_t *data, uint32_t len) {
+		auto *self = static_cast<WujiBattery *>(ctx);
+		if (!self->rxRing || !data || len == 0U || len > kRxMaxMsg) return;
+		uint32_t tail = __atomic_load_n(&self->rxTail, __ATOMIC_RELAXED);
+		uint32_t next = (tail + 1U) % kRxRingSlots;
+		if (next == __atomic_load_n(&self->rxHead, __ATOMIC_ACQUIRE)) return;
+		self->rxRing[tail].len = len;
+		memcpy(self->rxRing[tail].data, data, len);
+		__atomic_store_n(&self->rxTail, next, __ATOMIC_RELEASE);
+		if (self->rxEvent) self->rxEvent->interruptOccurred(nullptr, nullptr, 0);
+	}
+
+	void pumpNextRequest() {
+		if (!chan || !__atomic_load_n(&chanUp, __ATOMIC_ACQUIRE)) return;
+		uint8_t msg[SHENG_BATTMGR_ENABLE_BYTES];
+		size_t n = sheng_battmgr_next(&bm, msg, sizeof(msg));
+		if (n > 0U) {
+			if (wuji_soccp_send(chan, msg, static_cast<uint32_t>(n)) == 0) {
+				if (reqTimer) reqTimer->setTimeoutMS(kReqTimeoutMs);
+			} else {
+				sheng_battmgr_timeout(&bm);
+			}
+		} else {
+			if (reqTimer) reqTimer->cancelTimeout();
 		}
-		__atomic_fetch_add(&gReadOk, 1U, __ATOMIC_RELAXED);
-		__atomic_store_n(&gLastRawCode, (uint32_t)code, __ATOMIC_RELAXED);
+	}
 
-		mvHist[mvCount & 7U] = mv;
-		mvCount++;
-		uint32_t n = (mvCount < 8U) ? mvCount : 8U;
-		uint32_t sum = 0U;
-		for (uint32_t i = 0; i < n; i++) sum += mvHist[i];
-		uint32_t avgMv = sum / n;
-		uint8_t rawPct = wuji_vbat_mv_to_percent(avgMv);
-		uint8_t pct = rawPct;
-		if (lastPubPct >= 0) {
-			int32_t diff = (int32_t)rawPct - lastPubPct;
-			if (diff > 2)  pct = (uint8_t)(lastPubPct + 2);
-			if (diff < -2) pct = (uint8_t)(lastPubPct - 2);
+	void publishSoccpSnapshot() {
+		ShengBatterySnapshot s = {};
+		sheng_battmgr_snapshot(&bm, &s);
+		if ((bm.valid >> BmCurrent) & 1U) {
+			chargeAvgMa = (chargeAvgMa * 3 + s.current_ma) / 4;
 		}
-		lastPubPct = (int32_t)pct;
+		draining = draining ? (chargeAvgMa < 50) : (chargeAvgMa < -150);
+		s.charging = s.charging && !draining;
 
-		__atomic_store_n(&gLastMv, avgMv, __ATOMIC_RELEASE);
-		__atomic_store_n(&gLastPct, (uint32_t)pct, __ATOMIC_RELEASE);
-
-		setBatteryInstalled(true);
-		setExternalConnected(false);
-		setExternalChargeCapable(false);
-		setIsCharging(false);
-		setAtCriticalLevel(false);
-		setCurrentCapacity((unsigned)pct);
+		setBatteryInstalled(s.present != 0);
+		if (s.external_known) {
+			setExternalConnected(s.external != 0);
+			setExternalChargeCapable(s.external != 0);
+			setFlagProp("AppleRawExternalConnected", s.external != 0);
+		}
+		if (s.external_known && s.status_known) {
+			setIsCharging(s.charging != 0);
+			setFlagProp("FullyCharged", s.fully_charged != 0);
+		}
+		setAtCriticalLevel(s.critical != 0);
+		setCurrentCapacity(static_cast<unsigned>(s.percent));
 		setMaxCapacity(100U);
-		setVoltage((unsigned)avgMv);
-		setAmperage(-500);
-		setTimeRemaining(0xFFFF);
-		setNumProp("DesignCapacity", kDesignMah);
-		setNumProp("AppleRawMaxCapacity", kDesignMah);
-		setNumProp("AppleRawCurrentCapacity", ((uint64_t)kDesignMah * pct) / 100ULL);
-		setNumProp("Temperature", 3000ULL); /* 30.0 C safe nominal */
+		setVoltage(static_cast<unsigned>(s.voltage_mv > 0 ? s.voltage_mv : 0));
+		setAmperage(s.current_ma);
+		if (s.cycles > 0) setCycleCount(static_cast<unsigned>(s.cycles));
+		setTimeRemaining(s.charging
+		    ? (s.time_to_full_min >= 0 ? s.time_to_full_min : 0xFFFF)
+		    : (s.time_to_empty_min >= 0 ? s.time_to_empty_min : 0xFFFF));
 
+		setNumProp("InstantAmperage", s.current_ma);
+		if (s.temperature_valid) setNumProp("Temperature", s.temperature);
+		if (s.raw_mah > 0) setNumProp("AppleRawCurrentCapacity", s.raw_mah);
+		if (s.full_mah > 0) {
+			setNumProp("AppleRawMaxCapacity", s.full_mah);
+			setNumProp("NominalChargeCapacity", s.full_mah);
+		}
+		setNumProp("DesignCapacity", s.design_mah > 0 ? s.design_mah : (int)kDesignMah);
+
+		OSDictionary *adapter = OSDictionary::withCapacity(5);
+		if (adapter) {
+			OSNumber *fam = OSNumber::withNumber(static_cast<unsigned long long>(s.adapter_family), 32);
+			if (fam) { adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, fam); fam->release(); }
+			if (s.external) {
+				OSNumber *w  = OSNumber::withNumber(static_cast<unsigned long long>(s.adapter_watts), 32);
+				OSNumber *mv = OSNumber::withNumber(static_cast<unsigned long long>(s.adapter_mv), 32);
+				OSNumber *ma = OSNumber::withNumber(static_cast<unsigned long long>(s.adapter_ma), 32);
+				if (w)  { adapter->setObject(kIOPMPSAdapterDetailsWattsKey, w); w->release(); }
+				if (mv) { adapter->setObject(kIOPMPSAdapterDetailsVoltage, mv); mv->release(); }
+				if (ma) { adapter->setObject(kIOPMPSAdapterDetailsAmperageKey, ma); ma->release(); }
+			}
+			const OSSymbol *key = OSSymbol::withCString(kIOPMPSAdapterDetailsKey);
+			if (key) { setPSProperty(key, adapter); key->release(); }
+			adapter->release();
+		}
+
+		gLastPct     = s.percent;
+		gLastMv      = s.voltage_mv;
+		gLastMa      = s.current_ma;
+		gLastTemp    = s.temperature_valid ? s.temperature : 0;
+		gLastExt     = s.external;
+		gLastChg     = s.charging;
+		gLastWatts   = s.adapter_watts;
+		gLastCycles  = s.cycles;
+		gSoccpCycles = bm.cycles_done;
+		gSoccpNotifs = bm.notifications;
+		gSoccpErrs   = bm.errors + bm.timeouts;
+
+		if (!s.charge_known && !published) return;
+		soccpLive = true;
+		gBatStage = 4;
+		if (fallbackTimer) fallbackTimer->cancelTimeout();
 		if (!published) {
 			published = true;
 			registerService();
-			__atomic_store_n(&gBatStage, 4, __ATOMIC_RELEASE);
-			IOLog("wuji: battery: registered (VPH=%u mV, %u%%, raw=0x%04x)\n",
-			    (unsigned)avgMv, (unsigned)pct, (unsigned)code);
+			wuji_boot_log("wuji: battery: SOCCP published %d%% %dmV %dmA ext=%d chg=%d %dW\r\n",
+			              s.percent, s.voltage_mv, s.current_ma, s.external, s.charging, s.adapter_watts);
 		}
 		updateStatus();
 	}
 
-	static void pollFired(OSObject *owner, IOTimerEventSource *sender) {
-		WujiBattery *self = OSDynamicCast(WujiBattery, owner);
-		if (!self) return;
-		self->sampleAndPublish();
-		/* If VADC is owned by SOCCP (stage==2), stop polling aggressively (check once per 60s). */
-		uint32_t nextMs = (__atomic_load_n(&gBatStage, __ATOMIC_ACQUIRE) == 2) ? 60000U : kPollMs;
-		if (sender) sender->setTimeoutMS(nextMs);
+	void handleRxWork() {
+		static int prevUp = 0;
+		int up = __atomic_load_n(&chanUp, __ATOMIC_ACQUIRE);
+		if (up != prevUp) {
+			prevUp = up;
+			if (up) {
+				sheng_battmgr_refresh(&bm, 1);
+				pumpNextRequest();
+			} else if (reqTimer) {
+				reqTimer->cancelTimeout();
+			}
+		}
+		bool wantPublish = false;
+		while (rxRing) {
+			uint32_t head = __atomic_load_n(&rxHead, __ATOMIC_RELAXED);
+			uint32_t tail = __atomic_load_n(&rxTail, __ATOMIC_ACQUIRE);
+			if (head == tail) break;
+			uint32_t len = rxRing[head].len;
+			uint8_t local[kRxMaxMsg];
+			memcpy(local, rxRing[head].data, len);
+			__atomic_store_n(&rxHead, (head + 1U) % kRxRingSlots, __ATOMIC_RELEASE);
+
+			uint32_t beforeCycles = bm.cycles_done;
+			int ev = sheng_battmgr_receive(&bm, local, len);
+			if (bm.cycles_done != beforeCycles || ev > 0) {
+				wantPublish = true;
+			}
+			pumpNextRequest();
+		}
+		if (wantPublish) {
+			publishSoccpSnapshot();
+		}
+	}
+
+	void onReqTimeout() {
+		uint32_t beforeCycles = bm.cycles_done;
+		sheng_battmgr_timeout(&bm);
+		if (bm.cycles_done != beforeCycles) {
+			publishSoccpSnapshot();
+		}
+		pumpNextRequest();
+	}
+
+	void onPollTimer() {
+		if (__atomic_load_n(&chanUp, __ATOMIC_ACQUIRE)) {
+			sheng_battmgr_refresh(&bm, (bm.cycles_done % 20U) == 0U ? 1 : 0);
+			pumpNextRequest();
+		} else if (!soccpLive) {
+			pollVadcFallback();
+		}
+		if (pollTimer) pollTimer->setTimeoutMS(kPollMs);
+	}
+
+	void pollVadcFallback() {
+		if (soccpLive) return;
+		uint32_t mv = 0U;
+		if (!vadcReadVphMv(&mv)) {
+			gVadcErr++;
+			return;
+		}
+		gVadcOk++;
+		uint32_t pct = wuji_vph_mv_to_pct(mv);
+		setBatteryInstalled(true);
+		setExternalConnected(false);
+		setExternalChargeCapable(false);
+		setIsCharging(false);
+		setAtCriticalLevel(pct <= 2U);
+		setCurrentCapacity(pct);
+		setMaxCapacity(100U);
+		setVoltage(mv);
+		setAmperage(-500);
+		setTimeRemaining(0xFFFF);
+		setNumProp("Temperature", 3000);
+		setNumProp("DesignCapacity", kDesignMah);
+		setNumProp("AppleRawCurrentCapacity", (kDesignMah * pct) / 100U);
+		setNumProp("AppleRawMaxCapacity", kDesignMah);
+		setNumProp("NominalChargeCapacity", kDesignMah);
+
+		gLastPct = (int32_t)pct;
+		gLastMv  = (int32_t)mv;
+		gLastMa  = -500;
+		gBatStage = 2;
+		if (!published) {
+			published = true;
+			registerService();
+			wuji_boot_log("wuji: battery: VADC fallback published %u%% (%u mV)\r\n", pct, mv);
+		}
+		updateStatus();
+	}
+
+	static void onRxStatic(OSObject *owner, IOInterruptEventSource *, int) {
+		static_cast<WujiBattery *>(owner)->handleRxWork();
+	}
+	static void onPollStatic(OSObject *owner, IOTimerEventSource *) {
+		static_cast<WujiBattery *>(owner)->onPollTimer();
+	}
+	static void onReqStatic(OSObject *owner, IOTimerEventSource *) {
+		static_cast<WujiBattery *>(owner)->onReqTimeout();
+	}
+	static void onFallbackStatic(OSObject *owner, IOTimerEventSource *) {
+		static_cast<WujiBattery *>(owner)->pollVadcFallback();
 	}
 
 public:
-	bool startBattery() {
-		loop = IOWorkLoop::workLoop();
-		pollTimer = IOTimerEventSource::timerEventSource(this, &WujiBattery::pollFired);
-		if (!loop || !pollTimer || loop->addEventSource(pollTimer) != kIOReturnSuccess) {
-			return false;
+	bool start(IOService *provider) override {
+		if (!IOPMPowerSource::start(provider)) return false;
+		gBatStage = 1;
+		rxRing = static_cast<RxSlot *>(IOMallocZeroData(sizeof(RxSlot) * kRxRingSlots));
+		if (!rxRing) return false;
+
+		sheng_battmgr_init(&bm);
+		unsigned qti = 1U;
+		PE_parse_boot_argn("wuji-battery-qti", &qti, sizeof(qti));
+		bm.qti_ids = (qti != 0U) ? 1U : 0U;
+
+		unsigned sdpMa = 0U;
+		PE_parse_boot_argn("usb-sdp-ma", &sdpMa, sizeof(sdpMa));
+		if (sdpMa > 0U && sdpMa <= 3000U) {
+			bm.sdp_limit_ua = sdpMa * 1000U;
 		}
-		__atomic_store_n(&gBatStage, 1, __ATOMIC_RELEASE);
-		pollTimer->setTimeoutMS(100);
+
+		wl = IOWorkLoop::workLoop();
+		if (!wl) return false;
+		rxEvent = IOInterruptEventSource::interruptEventSource(this, onRxStatic);
+		pollTimer = IOTimerEventSource::timerEventSource(this, onPollStatic);
+		reqTimer = IOTimerEventSource::timerEventSource(this, onReqStatic);
+		fallbackTimer = IOTimerEventSource::timerEventSource(this, onFallbackStatic);
+		if (!rxEvent || !pollTimer || !reqTimer || !fallbackTimer) return false;
+
+		wl->addEventSource(rxEvent);
+		wl->addEventSource(pollTimer);
+		wl->addEventSource(reqTimer);
+		wl->addEventSource(fallbackTimer);
+		rxEvent->enable();
+
+		unsigned soccpMode = 2U;
+		PE_parse_boot_argn("wuji-battery", &soccpMode, sizeof(soccpMode));
+		if (soccpMode >= 2U) {
+			wuji_soccp_probe(soccpMode);
+			const WujiSoccpClient cb = { soccpStateThunk, soccpRecvThunk };
+			chan = wuji_soccp_channel("PMIC_RTR_SOCCP_APPS", 512U, 8U, 0, &cb, this);
+		}
+		pollTimer->setTimeoutMS(kPollMs);
+		fallbackTimer->setTimeoutMS(kFallbackMs);
 		return true;
 	}
 };
@@ -255,35 +405,34 @@ OSDefineMetaClassAndStructors(WujiBattery, IOPMPowerSource)
 extern "C" void
 wuji_battery_start(void)
 {
+	unsigned enabled = 1U;
+	PE_parse_boot_argn("battery", &enabled, sizeof(enabled));
+	if (!enabled) return;
+
+	IOPlatformExpert *pe = IOService::getPlatform();
+	if (!pe) return;
 	WujiBattery *bat = OSTypeAlloc(WujiBattery);
-	IOService *platform = IOService::getPlatform();
-	if (!bat || !platform || !bat->init() || !bat->attach(platform) || !bat->startBattery()) {
-		if (bat) {
-			if (platform) bat->detach(platform);
-			bat->release();
-		}
-		__atomic_store_n(&gBatStage, -1, __ATOMIC_RELEASE);
+	if (!bat) return;
+	if (!bat->init() || !bat->attach(pe) || !bat->start(pe)) {
+		bat->detach(pe);
+		bat->release();
 		return;
 	}
-	bat->release(); /* platform attachment retains it */
+	bat->release();
 }
 
 extern "C" size_t
 wuji_battery_format_diag(char *buf, size_t cap)
 {
 	if (!buf || cap < 32U) return 0U;
-	int n = snprintf(buf, cap,
-	    "HW BAT_SVC: stage=%d apid=%d own=%u hs=0x%04x st=0x%02x fstep=%u mv=%u pct=%u raw=0x%04x ok=%u err=%u",
-	    (int)__atomic_load_n(&gBatStage, __ATOMIC_ACQUIRE),
-	    (int)__atomic_load_n(&gVadcApid, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gVadcOwner, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gLastHsRegs, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gLastEocReg, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gLastFailStep, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gLastMv, __ATOMIC_ACQUIRE),
-	    (unsigned)__atomic_load_n(&gLastPct, __ATOMIC_ACQUIRE),
-	    (unsigned)__atomic_load_n(&gLastRawCode, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gReadOk, __ATOMIC_RELAXED),
-	    (unsigned)__atomic_load_n(&gReadErr, __ATOMIC_RELAXED));
-	return (n > 0) ? ((size_t)n < cap ? (size_t)n : cap - 1U) : 0U;
+	char sbuf[160] = {};
+	(void)wuji_soccp_format_diag(sbuf, sizeof(sbuf));
+	int r = snprintf(buf, cap,
+	    "BAT st=%d pct=%d%% mv=%d ma=%d temp=%d.%02dC ext=%d chg=%d w=%dW cyc=%d soccp(c=%u n=%u e=%u) vadc(%u/%u) | %s",
+	    (int)gBatStage, (int)gLastPct, (int)gLastMv, (int)gLastMa,
+	    (int)(gLastTemp / 100), (int)(gLastTemp >= 0 ? (gLastTemp % 100) : ((-gLastTemp) % 100)),
+	    (int)gLastExt, (int)gLastChg, (int)gLastWatts, (int)gLastCycles,
+	    (unsigned)gSoccpCycles, (unsigned)gSoccpNotifs, (unsigned)gSoccpErrs,
+	    (unsigned)gVadcOk, (unsigned)gVadcErr, sbuf);
+	return (r > 0) ? ((size_t)r < cap ? (size_t)r : cap - 1U) : 0U;
 }

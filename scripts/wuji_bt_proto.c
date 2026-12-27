@@ -774,12 +774,12 @@ wuji_bt_auto_retry_plan(uint32_t consec_fails,
 		if (backoff_ms_out) *backoff_ms_out = 0U;
 		return false;
 	}
-	/* fix25: Default to proven 115200 baud (fix21/22/23-spi0 clean boot, zero freeze);
-	 * high-speed 3.2M/3.0M/4.0M remain opt-in via boot-arg wuji-bt-baud=<rate>. */
+	/* Default to 3.2 Mbps (Sm8850GeniUart manual RCG2 clears HW_CLK_CONTROL 0x100000),
+	 * falling back cleanly to 115200 bps on retry if high-speed ever fails. */
 	uint32_t bauds[WUJI_BT_AUTO_MAX_ATTEMPTS] = {
-		WUJI_BT_SAFE_BOOT_BAUD,
-		WUJI_BT_SAFE_BOOT_BAUD,
-		WUJI_BT_SAFE_BOOT_BAUD,
+		WUJI_BT_OPER_BAUD,
+		WUJI_BT_BOOT_BAUD,
+		WUJI_BT_BOOT_BAUD,
 	};
 	if (bt_baud_supported(req_baud)) {
 		bauds[0] = req_baud;

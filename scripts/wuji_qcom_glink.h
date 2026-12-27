@@ -5,6 +5,7 @@
  * room) returns QcomGlinkAgain and the owner tries again on the next event; an intent is asked for once per pending send. */
 #ifndef QCOM_GLINK_H
 #define QCOM_GLINK_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -93,6 +94,7 @@ int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *channel, const void *data, u
 /* FIFO primitives, exposed for the tests. */
 uint32_t qcom_glink_rx_avail(const QcomGlinkFifo *f);
 uint32_t qcom_glink_tx_avail(const QcomGlinkFifo *f);
+bool qcom_glink_owes(const QcomGlink *g);
 
 #ifdef __cplusplus
 }

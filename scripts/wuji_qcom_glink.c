@@ -451,3 +451,19 @@ int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *c, const void *data, uint32_
     if (g->kick) {g->kick_pending = 0; g->kick(g->kick_context);}
     return QcomGlinkOk;
 }
+
+bool qcom_glink_owes(const QcomGlink *g) {
+    if (!g || g->broken) return false;
+    if (!g->version_agreed) return true;
+    for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i) {
+        const QcomGlinkChannel *c = &g->channel[i];
+        if (!c->used) continue;
+        if (!c->up && (c->initiator || c->remote_open)) return true;
+        if (c->up) {
+            for (unsigned j = 0; j < c->intent_count; ++j) {
+                if (!c->local[j].advertised) return true;
+            }
+        }
+    }
+    return false;
+}

@@ -456,7 +456,7 @@ wuji_cpufreq_gov_step_ex(struct wuji_cpufreq_gov *g,
 
 	bool touch_active = !screen_off && (now_ms <= g->touch_hold_until_ms && g->touch_hold_until_ms != 0ULL);
 	bool gpu_active   = !screen_off && (now_ms <= g->gpu_hold_until_ms && g->gpu_hold_until_ms != 0ULL);
-	bool gpu_heavy    = gpu_active && (g->gpu_rate_hz >= 85U) && (gpu_temp_dc < WUJI_THERM_TIER1_ENTER_DC) && (tier == 0U);
+	bool gpu_heavy    = gpu_active && (g->gpu_rate_hz >= 40U) && (gpu_temp_dc < WUJI_THERM_TIER1_ENTER_DC) && (tier == 0U);
 
 	const bool can_step_down = (now_ms >= g->last_step_down_ms + 60ULL);
 	bool any_step_down = false;
@@ -515,14 +515,20 @@ wuji_cpufreq_gov_step_ex(struct wuji_cpufreq_gov *g,
 				demand = (lin_demand > cur_scaled) ? lin_demand : cur_scaled;
 			}
 
-			/* fix25/fix27: Prevent pure non-interactive background spikes from slamming
-			 * Performance (d0) or Prime (d1) to max OPP when touch and GPU are both inactive.
-			 * Cap non-interactive d0 busy scaling to ~65% OPP (~2.4-2.5 GHz vs 3.63 GHz) and
-			 * d1 to ~75% OPP while interactive/touch/GPU bursts keep full 100% top OPP. */
-			if (d == 0U && !touch_active && !gpu_active) {
+			/* Cross-cluster assist while screen ON: when d0 is heavily loaded (>=70%),
+			 * lift Prime cluster (d1) to at least 50% OPP immediately; idle still drops to min_idx (768 MHz). */
+			uint32_t d0_busy = (cluster_busy_pm != NULL) ? (uint32_t)cluster_busy_pm[0] : 0U;
+			if (d == 1U && d0_busy >= 700U) {
+				uint32_t assist = (top * 50U) / 100U;
+				if (demand < assist) demand = assist;
+			}
+
+			/* Non-touch light/moderate background cap only below 70% busy so keyboard/mouse,
+			 * WindowServer, and app launches at >=70% busy can scale freely to top OPP. */
+			if (d == 0U && !touch_active && !gpu_active && busy < 700U) {
 				uint32_t bg_d0_cap = (top * 65U) / 100U;
 				if (demand > bg_d0_cap) demand = bg_d0_cap;
-			} else if (d == 1U && !touch_active && !gpu_active) {
+			} else if (d == 1U && !touch_active && !gpu_active && busy < 700U && d0_busy < 700U) {
 				uint32_t bg_prime_cap = (top * 75U) / 100U;
 				if (demand > bg_prime_cap) demand = bg_prime_cap;
 			}
@@ -544,15 +550,15 @@ wuji_cpufreq_gov_step_ex(struct wuji_cpufreq_gov *g,
 
 		/* Thermal wall strictly enforced AFTER all demand and interactive boost calculations. */
 		if (tier == 3U) {
-			/* >= 82 C or WUJI_THERM_EMERGENCY (clears <= 79 C): 35% d0 / 25% d1 */
+			/* >= 90 C or WUJI_THERM_EMERGENCY (clears <= 87 C): 35% d0 / 25% d1 */
 			uint32_t cap = (d == 0U) ? ((top * 35U) / 100U) : ((top * 25U) / 100U);
 			if (want > cap) want = cap;
 		} else if (tier == 2U) {
-			/* >= 76 C (clears <= 73 C): 55% d0 / 42% d1 */
+			/* >= 84 C (clears <= 81 C): 55% d0 / 42% d1 */
 			uint32_t cap = (d == 0U) ? ((top * 55U) / 100U) : ((top * 42U) / 100U);
 			if (want > cap) want = cap;
 		} else if (tier == 1U) {
-			/* >= 70 C or WUJI_THERM_LIMITED (clears <= 67 C): 70% d0 / 55% d1 */
+			/* >= 78 C or WUJI_THERM_LIMITED (clears <= 75 C): 70% d0 / 55% d1 */
 			uint32_t cap = (d == 0U) ? ((top * 70U) / 100U) : ((top * 55U) / 100U);
 			if (want > cap) want = cap;
 		}

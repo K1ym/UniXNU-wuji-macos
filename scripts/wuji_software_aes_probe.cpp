@@ -19,6 +19,7 @@ void native_aes_static_init(void) __asm__("__GLOBAL__sub_I_NativeAES.cpp");
 volatile int wuji_software_aes_state = 0;
 __attribute__((format(printf, 1, 2))) void wuji_boot_log(const char *fmt, ...);
 void wuji_software_aes_probe(void);
+void sheng_fp_publish_platform_properties(void);
 }
 
 namespace {
@@ -85,6 +86,7 @@ worker(void *, wait_result_t)
 	}
 	aes->release();
 	__atomic_store_n(&wuji_software_aes_state, 1, __ATOMIC_RELEASE);
+	sheng_fp_publish_platform_properties();
 	wuji_boot_log("wuji: SoftwareAES: IOAESAccelerator registered\r\n");
 	IOLog("wuji: SoftwareAES: IOAESAccelerator registered\n");
 	thread_terminate(current_thread());

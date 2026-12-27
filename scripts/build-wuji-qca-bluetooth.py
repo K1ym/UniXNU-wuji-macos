@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 QBT_REPO = "https://github.com/UniXNU/QcaBluetooth.git"
-QBT_COMMIT = "a47409377c4f150fa8a92e5c6199a1c9bb376e2b"
+QBT_COMMIT = "2e10ce0cb3282d24ba511dc3ac11b9d108ec2073"
 DEFAULT_TRIPLE = "arm64e-apple-ios27.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +137,24 @@ def main() -> None:
         else:
             cand = DEFAULT_CACHE_DIR
     component = ensure_component(cand.resolve())
+
+    # Apply local QcaBluetooth patches (e.g. PR #12 BLE LE pending-event buffer) into an isolated
+    # copy under output/src-patched so the upstream submodule/cache stays clean and idempotent.
+    qbt_patches_dir = ROOT / "patches/qca-bluetooth"
+    patches = sorted(qbt_patches_dir.glob("*.patch")) if qbt_patches_dir.is_dir() else []
+    if patches:
+        work_comp = out / "qbt-src"
+        if work_comp.exists():
+            shutil.rmtree(work_comp)
+        shutil.copytree(component, work_comp, ignore=shutil.ignore_patterns(".git", "out"))
+        for pf in patches:
+            chk = subprocess.run(["patch", "-p1", "--dry-run", "--forward", "-i", str(pf)],
+                                 cwd=work_comp, capture_output=True, text=True)
+            if chk.returncode != 0:
+                raise SystemExit(f"QcaBluetooth patch {pf.name} failed dry-run:\n{chk.stdout}\n{chk.stderr}")
+            subprocess.run(["patch", "-p1", "--forward", "-i", str(pf)], cwd=work_comp, check=True)
+            print(f"[wuji-qca-bluetooth] applied {pf.name}")
+        component = work_comp
 
     subprocess.run([sys.executable, str(component / "tools/prepare-linux.py")], check=True)
 

@@ -15,7 +15,7 @@ index 3c762b8..0000000 100644
  
  void wuji_fbcon_mark(const char *s);
  void
-@@ -20,14 +21,98 @@
+@@ -20,14 +21,99 @@
  volatile int wuji_sc536_trace_active = 0;
  volatile unsigned int wuji_debugger_sync_clean = 0;
  
@@ -26,7 +26,8 @@ index 3c762b8..0000000 100644
 +    "vsync=120 vsync-fixed=1 ca-triple-buffer=1 "
 +    "fb-gpu=1 fb-bgra=1 fb-half=2 "
 +    "pagani-gpu-speedbin=1 pagani-gpu-acd=1 pagani-gpu-dcvs-min=222 "
-+    "pagani-gpu-ddr-floor=3 ci-mps=0 ethernet=1";
++    "pagani-gpu-ddr-floor=3 ci-mps=0 ethernet=1 "
++    "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,apsd,identityservicesd,cloudd,rapportd,AppStore,appstoreagent";
 +
  #define WUJI_LOG_RING_BYTES 65536U
  static uint8_t wuji_log_ring[WUJI_LOG_RING_BYTES];

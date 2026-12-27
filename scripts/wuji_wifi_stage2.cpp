@@ -51,7 +51,6 @@ int wuji_ufs_lun4_capacity(uint64_t *blocks_out, uint32_t *block_bytes_out);
 int wuji_ufs_lun4_read(uint64_t lba, uint32_t count, void *dst);
 bool wuji_wifi_pcie_link_live(uint16_t *lnksta_out, uint8_t *ltssm_out);
 extern kmod_info_t g_kernel_kmod_info;
-void wuji_wifi_net_static_init(void) __asm__("__GLOBAL__sub_I_wuji_wifi_net.cpp");
 }
 
 namespace {
@@ -1007,28 +1006,10 @@ void stage2Worker(void *, wait_result_t) {
 				if (gS2.mode >= WUJI_WIFI_MODE_STAGE3 && !gS2.netStarted) {
 					gS2.netStarted = true;
 					setStage("S2b-NET", 0);
-					if (!gS2.netStaticInited) {
-						void *modHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-						if (!modHandle) {
-							wuji_wifi_stage2_logf(3, "wuji: wifi: OSMetaClass::preModLoad failed");
-							setStage("s2-meta-fail", -12);
-						} else {
-							wuji_wifi_net_static_init();
-							OSReturn mr = OSMetaClass::postModLoad(modHandle);
-							if (mr != kIOReturnSuccess) {
-								wuji_wifi_stage2_logf(3, "wuji: wifi: OSMetaClass::postModLoad failed: 0x%x",
-								                      static_cast<unsigned>(mr));
-								setStage("s2-meta-fail", static_cast<int>(mr));
-							} else {
-								gS2.netStaticInited = true;
-							}
-						}
-					}
-					if (gS2.netStaticInited) {
-						wuji_wifi_net_start(gS2.mac);
-						(void)registerControlSocket();
-						IOLog("wuji: wifi: Stage 2b en0 + IO80211 + control socket ready\n");
-					}
+					gS2.netStaticInited = true;
+					wuji_wifi_net_start(gS2.mac);
+					(void)registerControlSocket();
+					IOLog("wuji: wifi: Stage 2b WujiEthernet en0 bridge + control socket ready\n");
 				} else if (gS2.mode == WUJI_WIFI_MODE_STAGE2 && !gS2.initialScanSent) {
 					gS2.initialScanSent = true;
 					setStage("S2a-READY", 0);

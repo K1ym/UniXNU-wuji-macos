@@ -876,7 +876,7 @@ require(len(qbt_objs) == 5, f'Expected 5 QcaBluetooth objs, got {len(qbt_objs)}'
 qbt_inc = qbt_out / 'include'
 
 for stem in ('wuji_legacy_display_probe', 'wuji_dpu_direct', 'wuji_keystore', 'wuji_scmi_cpufreq',
-             'wuji_usb_cdc', 'wuji_hw_probes_io', 'wuji_wcn_power', 'wuji_wifi_pcie', 'wuji_haptics',
+             'wuji_usb_cdc', 'wuji_hw_probes_io', 'wuji_wcn_power', 'wuji_wifi_pcie', 'wuji_haptics', 'wuji_soccp', 'wuji_fairplay_identity',
              'wuji_adsp_pas', 'wuji_sns_imu', 'wuji_aw88480', 'wuji_audio'):
     dst = OUT / f'{stem}.o'
     probe_extra = (('-DWUJI_MACOS27=1',) if (MACOS and stem == 'wuji_legacy_display_probe') else ())
@@ -885,7 +885,7 @@ for stem in ('wuji_legacy_display_probe', 'wuji_dpu_direct', 'wuji_keystore', 'w
 
 for stem in ('wuji_goodix_proto', 'wuji_usb_cdc_proto', 'wuji_scmi_cpufreq_proto', 'wuji_hw_probes',
              'wuji_dpu_direct_proto', 'wuji_wifi_proto', 'wuji_ufs_fat16', 'wuji_wifi_dma',
-             'wuji_gcc_arbiter', 'wuji_bt_proto', 'wuji_geni_i2c', 'wuji_aw86937',
+             'wuji_gcc_arbiter', 'wuji_bt_proto', 'wuji_geni_i2c', 'wuji_aw86937', 'wuji_battmgr',
              'wuji_haptics_hw', 'wuji_haptics_patterns',
              'wuji_qcom_smem', 'wuji_qcom_smp2p', 'wuji_qcom_qmp', 'wuji_qcom_rpmh',
              'wuji_qcom_mdt', 'wuji_qcom_glink', 'wuji_qcom_qrtr', 'wuji_adsp_pas_proto',
@@ -906,12 +906,9 @@ wifi_s2_obj = OUT / 'wuji_wifi_stage2.o'
 compile_cpp(SCRIPTS_DIR / 'wuji_wifi_stage2.cpp', wifi_s2_obj, extra=('-I', str(ath12k_inc)))
 board_objs.append(wifi_s2_obj)
 
-wifi_net_raw = OUT / 'wuji_wifi_net.o'
-wifi_net_late = OUT / 'wuji_wifi_net.late.o'
-compile_cpp(SCRIPTS_DIR / 'wuji_wifi_net.cpp', wifi_net_raw, extra=('-I', str(ath12k_inc)))
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-     '--globalize-symbol=__GLOBAL__sub_I_wuji_wifi_net.cpp', wifi_net_raw, wifi_net_late])
-board_objs.append(wifi_net_late)
+wifi_net_obj = OUT / 'wuji_wifi_net.o'
+compile_cpp(SCRIPTS_DIR / 'wuji_wifi_net.cpp', wifi_net_obj, extra=('-I', str(ath12k_inc), '-DWUJI_WIFI_ETHERNET=1'))
+board_objs.append(wifi_net_obj)
 board_objs.extend(ath12k_objs)
 
 for late_stem in ('wuji_backlight', 'wuji_battery', 'wuji_audio_service'):

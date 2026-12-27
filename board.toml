@@ -133,9 +133,8 @@ kernel_args = [
   "rd=wujiufs0", "wuji_ufs_dma=1", "offline-apfs-load=1", "no-lc=1", "apfs-boot-shim=1",
   "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=1",
   "offline-mobile-graphics-load=1", "gpu-addon=1", "wuji-gpu-auto=1",
-  "backlight=1", "battery=1", "ethernet=1", "wuji-wifi=0", "wuji-audio=2", "wuji-adsp=1", "wuji-haptics=2", "wuji-bt=3",
+  "backlight=1", "battery=1", "wuji-wifi=3", "wuji-audio=0", "wuji-adsp=0", "wuji-haptics=0", "wuji-bt=3",
   "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0",
-  "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd",
   "vm_compression_limit=163840", "usb=0", "wuji-diag-port=6278",
 ]
 
@@ -154,6 +153,10 @@ text_fixups = [
   # 6-7. CoreUI CUICreateDisplayShapeAndComputeCornerRadius -> remove notch/island safe-rect clipping
   "dyld_shared_cache_arm64e.03,6fcd28c,3f270071,3f230071",
   "dyld_shared_cache_arm64e.03,6fcd7b4,400900b4,4a000014",
+  # 8-10. Apple Account / AirDrop / rapportd fixups for 26C5035r
+  "dyld_shared_cache_arm64e.07,62c9ff8,60010036,1f2003d5",
+  "rapportd,f77cc,c1050054,61000054",
+  "rapportd,1290b4,e0031aaa,e0031faa",
 ]
 
 [payload.runtime]
@@ -199,8 +202,6 @@ owned_memory_outside_reserved = [
 # Never commit a real ECID/unique_chip_id to a public repo; inject via env UNIXNU_UNIQUE_CHIP_ID.
 unique_chip_id = "required"
 
-[adt.root.string]
-serial-number = "DLXWUJI00001"
 
 [adt.defaults.u32]
 sleep-disabled = 1
@@ -217,10 +218,13 @@ kernel-ctrr-to-be-enabled = 0
 [adt.product.string]
 product-soc-name = "Snapdragon 8 Elite Gen 5"
 artwork-display-gamut = "sRGB"
+ideal-screen-colorspace = "P3A"
 
 [adt.product.u32]
 thin-bezel = 1
 partially-occluded-display = 0
+oled-display = 1
+udid-version = 2
 
 [adt.buttons.string]
 compatible = "buttons"

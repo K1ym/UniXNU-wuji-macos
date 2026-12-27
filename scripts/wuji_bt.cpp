@@ -789,11 +789,23 @@ int programUartBaud(WujiBtState *st, uint32_t baud) {
 	if (!wuji_bt_plan_direct_rcg2(baud, WUJI_BT_OVERSAMPLING, &plan)) {
 		return -EINVAL;
 	}
-	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_M,        plan.m_reg);
-	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_N,        plan.n_reg);
-	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_D,        plan.d_reg);
+	/* Match Sm8850GeniUart.c: ensure DFS bit 0 is clear and clear HW_CLK_CONTROL (bit 20 = 0x100000)
+	 * left by bootloader on QUP3 SE5 before programming manual GPLL0_OUT_EVEN MND RCG2 (51.2 MHz @ 3.2M). */
+	uint32_t dfsReg = rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CMD_DFSR);
+	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CMD_DFSR, dfsReg & ~1U);
+	if ((rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CMD_DFSR) & 1U) != 0U) {
+		wlog("wuji: bt: CMD_DFSR bit0 stayed set for %u baud\r\n", baud);
+		return -EIO;
+	}
+	uint32_t oldM = rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_M);
+	uint32_t oldN = rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_N);
+	uint32_t oldD = rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_D);
+	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_M, (oldM & ~0xFFFFU) | (plan.m_reg & 0xFFFFU));
+	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_N, (oldN & ~0xFFFFU) | (plan.n_reg & 0xFFFFU));
+	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_D, (oldD & ~0xFFFFU) | (plan.d_reg & 0xFFFFU));
 	uint32_t oldCfg = rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CFG_RCGR);
-	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CFG_RCGR, (oldCfg & 0xFFFF0000U) | (plan.cfg_rcgr & 0xFFFFU));
+	uint32_t newCfg = (oldCfg & ~(0x1FU | 0x700U | 0x3000U | 0x100000U)) | (plan.cfg_rcgr & 0x371FU);
+	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CFG_RCGR, newCfg);
 	uint32_t cmd = rd32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CMD_RCGR);
 	wr32(st->gcc.va, WUJI_BT_GCC_QUP3_S5_CMD_RCGR, cmd | 1U);
 	bool updated = false;

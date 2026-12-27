@@ -4,7 +4,7 @@ Subject: [PATCH] xnu-12377: SM8850 (canoe) PSCI 1.1 retention idle (C4/CL5/SS3, 
 ---
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
-@@ -115,6 +115,261 @@
+@@ -115,6 +115,263 @@
  //  1 : normal
  //  2 : overhead simulation (delay & flags)
  TUNABLE(unsigned int, wfi, "wfi", 1);
@@ -173,8 +173,10 @@ Subject: [PATCH] xnu-12377: SM8850 (canoe) PSCI 1.1 retention idle (C4/CL5/SS3, 
 +	const uint64_t min_c4 = (cpu < 6u) ? 10752ULL : 13172ULL; /* 560us / 686us @ 19.2MHz */
 +	const uint32_t mask = __atomic_or_fetch(&wuji_psci_idle_mask, bit, __ATOMIC_ACQ_REL);
 +	uint32_t state = 0u;
++	/* Keep CPU 0 out of C4/CL5 (interrupt/scheduler core); keep big cores 6-7 in WFI while screen ON. */
++	const bool c4_ok = (cpu != 0u) && (scr_off || cpu < 6u);
 +	if (!(mode & 8u) || scr_off) {
-+		if ((mode & 1u) && rem_ticks >= min_c4) {
++		if ((mode & 1u) && c4_ok && rem_ticks >= min_c4) {
 +			state = 0x00000004u;
 +		}
 +		if ((mode & 2u) && __atomic_load_n(&wuji_psci_osi_ok, __ATOMIC_ACQUIRE) &&
