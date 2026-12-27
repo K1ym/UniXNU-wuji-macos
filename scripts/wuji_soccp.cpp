@@ -20,7 +20,7 @@ extern "C" {
 #include "wuji_qcom_smem.h"
 #include "wuji_qcom_smp2p.h"
 #include "wuji_soccp.h"
-int armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
+IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                       uint32_t *target_out, uint64_t *count_out);
 __attribute__((format(printf, 1, 2))) void wuji_boot_log(const char *fmt, ...);
 }
@@ -28,6 +28,11 @@ __attribute__((format(printf, 1, 2))) void wuji_boot_log(const char *fmt, ...);
 extern "C" {
 volatile int32_t wuji_soccp_stats[16];
 }
+
+struct SoccpQueuedMsg {
+	uint32_t length;
+	uint8_t  data[WUJI_SOCCP_MAX_MESSAGE];
+};
 
 struct WujiSoccpChannel {
 	char              name[QCOM_GLINK_NAME];
@@ -38,10 +43,7 @@ struct WujiSoccpChannel {
 	void             *context;
 	uint8_t          *storage;
 	QcomGlinkChannel *glink;
-	struct {
-		uint32_t length;
-		uint8_t  data[WUJI_SOCCP_MAX_MESSAGE];
-	} *queue;
+	SoccpQueuedMsg   *queue;
 	uint32_t          qhead;
 	uint32_t          qcount;
 };
@@ -334,30 +336,45 @@ uint32_t timedOut(void) {
 }
 
 bool startGlink(void) {
-	int rc = allocItem(kItemGlinkDesc, 16U);
+	uint32_t oldSz = 0U, was[4] = { 0U, 0U, 0U, 0U };
+	volatile uint8_t *old = findItem(kItemGlinkDesc, &oldSz);
+	const bool hadOld = (old != nullptr && oldSz >= 16U);
+	if (hadOld) {
+		for (unsigned i = 0U; i < 4U; ++i) {
+			was[i] = reinterpret_cast<const volatile uint32_t *>(old)[i];
+		}
+	}
+
+	int rc = allocItem(kItemGlinkDesc, 32U);
 	uint32_t dsz = 0U;
 	volatile uint32_t *desc = rc ? nullptr : reinterpret_cast<volatile uint32_t *>(findItem(kItemGlinkDesc, &dsz));
-	if (!desc || dsz < 16U) { fail(StGlink, rc ? rc : -10); return false; }
+	if (!desc || dsz < 32U) { fail(StGlink, rc ? rc : -10); return false; }
 
 	rc = allocItem(kItemGlinkTx, kGlinkFifo);
 	uint32_t tsz = 0U;
 	volatile uint8_t *tx = rc ? nullptr : findItem(kItemGlinkTx, &tsz);
 	if (!tx || tsz < kGlinkFifo) { fail(StGlink, rc ? rc : -11); return false; }
 
-	uint32_t rsz = 0U;
-	volatile uint8_t *rx = findItem(kItemGlinkRx, &rsz);
-
-	QcomGlinkFifo txF = { &desc[0], &desc[1], tx, tsz };
-	QcomGlinkFifo rxF = { &desc[2], &desc[3], rx, rx ? rsz : 0U };
+	/* SMEM GLINK descriptor layout: desc[0]=tx_tail, desc[1]=tx_head, desc[2]=rx_tail, desc[3]=rx_head. */
+	const QcomGlinkFifo txF = { &desc[1], &desc[0], tx, tsz };
+	const QcomGlinkFifo rxF = { &desc[3], &desc[2], nullptr, 0U };
 	gGlink = static_cast<QcomGlink *>(IOMallocZeroData(sizeof(QcomGlink)));
 	if (!gGlink) { fail(StGlink, -12); return false; }
 
 	qcom_glink_init(gGlink, txF, rxF, kickGlink, nullptr);
+	if (hadOld) {
+		const bool keep = was[2] < kGlinkFifo && !(was[2] & 7U);
+		desc[1] = desc[0];
+		desc[2] = keep ? was[2] : desc[3];
+		__asm__ volatile("dsb sy" ::: "memory");
+		wuji_boot_log("wuji: soccp: GLINK resumed (%s): ours %u/%u theirs %u/%u\r\n",
+		              keep ? "keep" : "skip", desc[0], desc[1], desc[2], desc[3]);
+	}
 	gGlinkStarted = true;
 	gGlinkAt = mach_absolute_time();
 	stage(StGlink);
 	applyClients();
-	(void)qcom_glink_poll(gGlink);
+	serviceGlink();
 	return true;
 }
 
@@ -463,8 +480,8 @@ wuji_soccp_channel(const char *name, uint32_t intent_size, uint32_t intent_count
 		return nullptr;
 	}
 	uint8_t *storage = static_cast<uint8_t *>(IOMallocData((vm_size_t)intent_size * intent_count));
-	auto *q = static_cast<decltype(WujiSoccpChannel::queue)>(
-	    IOMallocZeroData(sizeof(*WujiSoccpChannel::queue) * kQueue));
+	SoccpQueuedMsg *q = static_cast<SoccpQueuedMsg *>(
+	    IOMallocZeroData(sizeof(SoccpQueuedMsg) * kQueue));
 	IOLockLock(gClientLock);
 	WujiSoccpChannel *c = (gClientCount < kClients && storage && q) ? &gClients[gClientCount] : nullptr;
 	if (c) {
@@ -482,7 +499,7 @@ wuji_soccp_channel(const char *name, uint32_t intent_size, uint32_t intent_count
 	IOLockUnlock(gClientLock);
 	if (!c) {
 		if (storage) IOFreeData(storage, (vm_size_t)intent_size * intent_count);
-		if (q) IOFreeData(q, sizeof(*WujiSoccpChannel::queue) * kQueue);
+		if (q) IOFreeData(q, sizeof(SoccpQueuedMsg) * kQueue);
 		return nullptr;
 	}
 	wake(kEvSend);

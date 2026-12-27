@@ -705,13 +705,19 @@ wuji_usb_async_cmd_cb(thread_call_param_t, thread_call_param_t)
 		break;
 	}
 	case WUJI_CMD_BT: {
-		if (cmd.arg0 >= 0) {
-			usb_dispatch_async_cmd(&cmd, "bt");
-		} else {
-			char bbuf[512];
-			size_t n = wuji_bt_format_status(bbuf, sizeof(bbuf));
-			if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, bbuf, n);
+		if (cmd.arg0 == 1) (void)wuji_bt_stage1_probe();
+		else if (cmd.arg0 == 2) (void)wuji_bt_bringup(2U);
+		else if (cmd.arg0 == 3) (void)wuji_bt_bringup(3U);
+		else if (cmd.arg0 == 0) (void)wuji_bt_quiesce("cmd");
+		else if (cmd.arg0 == 10) {
+			(void)wuji_bt_scan();
+			char sbuf[1024];
+			size_t sn = wuji_bt_format_scan(sbuf, sizeof(sbuf));
+			if (sn > 0U) (void)wuji_log_ring_write(&gUsb.ring, sbuf, sn);
 		}
+		char bbuf[512];
+		size_t n = wuji_bt_format_status(bbuf, sizeof(bbuf));
+		if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, bbuf, n);
 		break;
 	}
 	case WUJI_CMD_VIB:
@@ -1031,19 +1037,13 @@ usb_handle_console_cmd(char ch)
 		break;
 	}
 	case WUJI_CMD_BT: {
-		if (cmd.arg0 == 1) (void)wuji_bt_stage1_probe();
-		else if (cmd.arg0 == 2) (void)wuji_bt_bringup(2U);
-		else if (cmd.arg0 == 3) (void)wuji_bt_bringup(3U);
-		else if (cmd.arg0 == 0) (void)wuji_bt_quiesce("cmd");
-		else if (cmd.arg0 == 10) {
-			(void)wuji_bt_scan();
-			char sbuf[1024];
-			size_t sn = wuji_bt_format_scan(sbuf, sizeof(sbuf));
-			if (sn > 0U) (void)wuji_log_ring_write(&gUsb.ring, sbuf, sn);
+		if (cmd.arg0 >= 0) {
+			usb_dispatch_async_cmd(&cmd, "bt");
+		} else {
+			char bbuf[512];
+			size_t n = wuji_bt_format_status(bbuf, sizeof(bbuf));
+			if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, bbuf, n);
 		}
-		char bbuf[512];
-		size_t n = wuji_bt_format_status(bbuf, sizeof(bbuf));
-		if (n > 0U) (void)wuji_log_ring_write(&gUsb.ring, bbuf, n);
 		break;
 	}
 	case WUJI_CMD_ADSP: {

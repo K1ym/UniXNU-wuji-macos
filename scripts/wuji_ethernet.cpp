@@ -86,7 +86,10 @@ void radioAddress(uint8_t m[6])
 //   selector 7: 0 (not a DriverKit driver)
 class WujiWifiUserClient : public IOUserClient {
 	OSDeclareDefaultStructors(WujiWifiUserClient)
-	enum { kInputSize = 0x3c30, kRequestAt = 0x3c08, kDataAt = 8, kDataMax = 0x3c00 };
+	static constexpr uint32_t kInputSize = 0x3c30U;
+	static constexpr uint32_t kRequestAt = 0x3c08U;
+	static constexpr uint32_t kDataAt    = 8U;
+	static constexpr uint32_t kDataMax   = 0x3c00U;
 	bool administrator = false;
 public:
 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) override {

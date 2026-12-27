@@ -159,8 +159,10 @@ class WujiBattery : public IOPMPowerSource {
 
 	void pumpNextRequest() {
 		if (!chan || !__atomic_load_n(&chanUp, __ATOMIC_ACQUIRE)) return;
-		uint8_t msg[SHENG_BATTMGR_ENABLE_BYTES];
-		size_t n = sheng_battmgr_next(&bm, msg, sizeof(msg));
+		if (bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0) return;
+		if (!bm.sdp_limit_ua) bm.limit_due = 0;
+		uint8_t msg[SHENG_BATTMGR_REQUEST_BYTES];
+		uint32_t n = sheng_battmgr_next(&bm, msg);
 		if (n > 0U) {
 			if (wuji_soccp_send(chan, msg, static_cast<uint32_t>(n)) == 0) {
 				if (reqTimer) reqTimer->setTimeoutMS(kReqTimeoutMs);
@@ -258,6 +260,11 @@ class WujiBattery : public IOPMPowerSource {
 		if (up != prevUp) {
 			prevUp = up;
 			if (up) {
+				uint8_t enable[SHENG_BATTMGR_ENABLE_BYTES];
+				uint32_t enLen = sheng_battmgr_enable_request(enable);
+				if (chan && enLen > 0U) {
+					(void)wuji_soccp_send(chan, enable, enLen);
+				}
 				sheng_battmgr_refresh(&bm, 1);
 				pumpNextRequest();
 			} else if (reqTimer) {
