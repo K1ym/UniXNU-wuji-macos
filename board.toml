@@ -128,7 +128,7 @@ kernel_args = [
   "reclaim-bs=1", "cs-lazy=1", "boot-payload-release=1",
   "dk=0", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
   "timebase-hz=24000000", "timebase-user=1", "acm_fastsim=1",
-  "rd=wujiufs0", "wuji_ufs_dma=1", "offline-apfs-load=1", "data-persist=2", "no-lc=1", "apfs-boot-shim=1",
+  "rd=wujiufs0", "wuji_ufs_dma=1", "offline-apfs-load=1", "no-lc=1", "apfs-boot-shim=1",
   "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=1",
   "offline-mobile-graphics-load=1",
   "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=2",
@@ -137,7 +137,9 @@ kernel_args = [
   "ca-triple-buffer=1", "fb-gpu=1", "fb-bgra=1", "fb-half=2",
   "gpu-addon=1", "wuji-gpu-auto=1", "pagani-gpu-speedbin=1", "pagani-gpu-acd=1",
   "pagani-gpu-dcvs-min=222", "pagani-gpu-ddr-floor=3", "ci-mps=0",
-  "wuji-psci-idle=1", "backlight=1", "battery=1", "wuji-wifi=3", "wuji-bt=0", "wuji-audio=2",
+  "backlight=1", "battery=1", "wuji-wifi=3", "wuji-audio=2",
+  "sched_preemption_disable_debug_mode=0", "interrupt-masked-debug-mode=0",
+  "vmm-hide=adid,fairplayd,akd",
   "vm_compression_limit=163840", "usb=1", "wuji-diag-port=6278",
 ]
 
@@ -151,6 +153,11 @@ text_fixups = [
   "dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a",
   "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
   "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
+  # 5. AppleMetalOpenGLRenderer GLDDeviceRec::initWithDisplayMask -> allow Adreno vendor (Safari/WebKit/CGL)
+  "AppleMetalOpenGLRenderer,9aa38,e00000b4,1f2003d5",
+  # 6-7. CoreUI CUICreateDisplayShapeAndComputeCornerRadius -> remove notch/island safe-rect clipping
+  "dyld_shared_cache_arm64e.03,6fcd28c,3f270071,3f230071",
+  "dyld_shared_cache_arm64e.03,6fcd7b4,400900b4,4a000014",
 ]
 
 [payload.runtime]
@@ -186,7 +193,11 @@ loader_inputs = true
 #      0xB0000000..0xB8000000 (128 MiB): WCN7860 Wi-Fi Normal-NC DMA arena (overlaps DXE_Heap!)
 #      0xD0000000..0xD0070000 (448 KiB): AudioReach ADSP period/RPC DMA reserve
 owned_memory_outside_ranges = 64
-owned_memory_outside_reserved = ["0xb0000000:0x8000000", "0xd0000000:0x70000"]
+owned_memory_outside_reserved = [
+  "0xaf000000:0x10000", "0xaf100000:0x10000", "0xb0000000:0x8000000",
+  "0xc2000000:0x400000", "0xd0000000:0x70000", "0xd7c00000:0x400000",
+  "0xd8800000:0x75a0000", "0xfc800000:0x2b00000", "0xff800000:0x800000",
+]
 # Never commit a real ECID/unique_chip_id to a public repo; inject via env UNIXNU_UNIQUE_CHIP_ID.
 unique_chip_id = "required"
 
@@ -211,6 +222,7 @@ artwork-display-gamut = "sRGB"
 
 [adt.product.u32]
 thin-bezel = 1
+partially-occluded-display = 0
 
 [adt.buttons.string]
 compatible = "buttons"
