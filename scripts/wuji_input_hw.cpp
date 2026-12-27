@@ -8,6 +8,7 @@
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSSymbol.h>
+#include <libkern/OSKextLib.h>
 #include <pexpert/pexpert.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -40,6 +41,7 @@ extern "C" uint32_t wuji_hid_get_last_edge_px(void);
 extern "C" void wuji_hid_get_edge_install(uint32_t *outcome, uint32_t *copied, uint32_t *bad_slot);
 extern "C" void wuji_hid_dispatch_edge_hook(void *, void *, uint32_t);
 extern "C" void wuji_hid_input_try_edge_install(IOService *svc);
+extern "C" bool wuji_hid_input_is_macos_paired(IOService *svc);
 extern "C" void wuji_hid_input_get_diag(IOService *svc, uint32_t *desc_cnt, uint32_t *open_cnt, uint32_t *rep_ok, int32_t *rep_err, char *drv_buf, size_t drv_len);
 
 /* --- Verified TB324ZC / SM8850 (Canoe v2 DTB #8 + DTBO #35) Physical Hardware Map --- */
@@ -1564,6 +1566,29 @@ wuji_input_poll_thread(void *, wait_result_t)
 }
 
 /* --- Staged Zero-Lockup Helpers (each prints a breadcrumb BEFORE touching any new MMIO block) --- */
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+static void
+wuji_macos_hid_pair_guard(void *, wait_result_t)
+{
+	thread_set_thread_name(current_thread(), "wuji-hid-pair");
+	unsigned paired_ms = 0;
+	for (unsigned elapsed_ms = 0; elapsed_ms < 120000U; elapsed_ms += 50U) {
+		IOService *svc = __atomic_load_n(&gIn.hidSvc, __ATOMIC_ACQUIRE);
+		if (svc) {
+			wuji_hid_input_try_edge_install(svc);
+			if (wuji_hid_input_is_macos_paired(svc)) {
+				paired_ms += 50U;
+				if (paired_ms >= 10000U) {
+					break;
+				}
+			}
+		}
+		IOSleep(50);
+	}
+	thread_terminate(current_thread());
+}
+#endif
+
 static void __attribute__((noinline))
 stage_s1_tlmm_hid(void)
 {
@@ -1622,7 +1647,20 @@ stage_s1_tlmm_hid(void)
 		(void)keep_edge_hook;
 	}
 
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	const OSReturn hidKextRc = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+	if (hidKextRc != kOSReturnSuccess && hidKextRc != kOSKextReturnStartStopError) {
+		printf("wuji: hid: IOHIDFamily load rc=0x%x\n", (unsigned)hidKextRc);
+	}
+	IOService *hidRes = nullptr;
+	if (OSDictionary *m = IOService::serviceMatching("IOHIDResource")) {
+		hidRes = IOService::waitForMatchingService(m, 5000000000ULL);
+		m->release();
+	}
+	IOService *provider = hidRes ? hidRes : IOService::getResourceService();
+#else
 	IOService *provider = IOService::getResourceService();
+#endif
 	if (provider) {
 		void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
 		if (handle) {
@@ -1632,8 +1670,13 @@ stage_s1_tlmm_hid(void)
 				IOService *svc = wuji_hid_input_allocate();
 				if (svc && svc->init() && svc->attach(provider) && svc->start(provider)) {
 					__atomic_store_n(&gIn.hidSvc, svc, __ATOMIC_RELEASE);
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+					printf("wuji: hid: touch started (macOS Virtual, 10-touch %ux%u, displayUUID+kUSBContainerID, provider=%s)\n",
+					    WUJI_DISP_WIDTH, WUJI_DISP_HEIGHT, provider->getName());
+#else
 					printf("wuji: hid: touch started (Transport=FIFO, 10-touch %ux%u, 24A446 FromEdgeTip ready)\n",
 					    WUJI_DISP_WIDTH, WUJI_DISP_HEIGHT);
+#endif
 				} else {
 					printf("wuji: hid: touch WujiHidInput start failed\n");
 					if (svc) { svc->detach(provider); svc->release(); }
@@ -1641,7 +1684,11 @@ stage_s1_tlmm_hid(void)
 				IOService *bsvc = wuji_hid_buttons_allocate();
 				if (bsvc && bsvc->init() && bsvc->attach(provider) && bsvc->start(provider)) {
 					__atomic_store_n(&gIn.btnHidSvc, bsvc, __ATOMIC_RELEASE);
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+					printf("wuji: hid: buttons started (macOS SPMI, vol+/vol-/pwr/home)\n");
+#else
 					printf("wuji: hid: buttons started (Transport=Virtual, vol+/vol-/pwr/home)\n");
+#endif
 				} else {
 					printf("wuji: hid: buttons WujiHidInput start failed\n");
 					if (bsvc) { bsvc->detach(provider); bsvc->release(); }
@@ -1651,6 +1698,9 @@ stage_s1_tlmm_hid(void)
 			}
 		}
 	}
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	OSSafeReleaseNULL(hidRes);
+#endif
 
 	if (__atomic_load_n(&gIn.tePeriodAbs, __ATOMIC_ACQUIRE) != 0ULL && !gIn.teRelockCall) {
 		gIn.teRelockCall = thread_call_allocate(wuji_te_relock_cb, nullptr);
@@ -1660,6 +1710,14 @@ stage_s1_tlmm_hid(void)
 			thread_call_enter_delayed(gIn.teRelockCall, te_dl);
 		}
 	}
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	{
+		thread_t guard_th = nullptr;
+		if (kernel_thread_start(wuji_macos_hid_pair_guard, nullptr, &guard_th) == KERN_SUCCESS) {
+			thread_deallocate(guard_th);
+		}
+	}
+#endif
 	thread_t poll_th = nullptr;
 	if (kernel_thread_start(wuji_input_poll_thread, nullptr, &poll_th) == KERN_SUCCESS) {
 		__atomic_store_n(&gIn.pollThreadStarted, 1U, __ATOMIC_RELEASE);

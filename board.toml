@@ -128,7 +128,7 @@ tools = true
 kernel_args = [
   "exec-log=1", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0",
   "reclaim-bs=1", "cs-lazy=1", "boot-payload-release=1",
-  "dk=0", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
+  "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8",
   "timebase-hz=24000000", "timebase-user=1", "acm_fastsim=1",
   "rd=wujiufs0", "wuji_ufs_dma=1", "offline-apfs-load=1", "no-lc=1", "apfs-boot-shim=1",
   "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=1",

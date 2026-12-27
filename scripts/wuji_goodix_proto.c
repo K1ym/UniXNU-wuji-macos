@@ -1715,6 +1715,18 @@ wuji_btn_debouncer_update(struct wuji_btn_debouncer *d, uint8_t raw_mask, uint8_
  *    VolumeIncrement(0xE9), VolumeDecrement(0xEA), ACHome(0x223).
  *    Paired with Transport="FIFO", matches prelinked "Peppy Touch Display" (non-deferred!).
  */
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+#define WUJI_FINGER_ID_USAGE \
+	0x09, 0x51,        /*   Usage (Contact Identifier) */ \
+	0x15, 0x00,        /*   Logical Min (0) */ \
+	0x26, 0xFF, 0x00,  /*   Logical Max (255) */
+#else
+#define WUJI_FINGER_ID_USAGE \
+	0x09, 0x38,        /*   Usage (Transducer Index) */ \
+	0x15, 0x00,        /*   Logical Min (0) */ \
+	0x25, 0x09,        /*   Logical Max (9) */
+#endif
+
 #define WUJI_FINGER_DESC \
 	0x05, 0x0D,        /* Usage Page (Digitizer) */ \
 	0x09, 0x22,        /* Usage (Finger) */ \
@@ -1731,9 +1743,7 @@ wuji_btn_debouncer_update(struct wuji_btn_debouncer *d, uint8_t raw_mask, uint8_
 	0x75, 0x04,        /*   Report Size (4) */ \
 	0x95, 0x01,        /*   Report Count (1) */ \
 	0x81, 0x03,        /*   Input (Const,Var,Abs) */ \
-	0x09, 0x38,        /*   Usage (Transducer Index) */ \
-	0x15, 0x00,        /*   Logical Min (0) */ \
-	0x25, 0x09,        /*   Logical Max (9) */ \
+	WUJI_FINGER_ID_USAGE \
 	0x75, 0x08,        /*   Report Size (8) */ \
 	0x95, 0x01,        /*   Report Count (1) */ \
 	0x81, 0x02,        /*   Input (Data,Var,Abs) */ \
@@ -1863,8 +1873,9 @@ static const uint8_t kWujiHidTouchDescriptor[] = {
 	0x81, 0x02,        /* Input (Data,Var,Abs) */
 	0x55, 0x00,        /* Unit Exponent (0) */
 	0x65, 0x00,        /* Unit (None) */
-	0xC0,              /* End Collection (Touch Screen) */
-
+	0xC0               /* End Collection (Touch Screen) */
+#if !defined(WUJI_MACOS27)
+	,
 	0x05, 0x0C,        /* Usage Page (Consumer) - matches 24A446 Peppy Touch Display (never emitted) */
 	0x09, 0x01,        /* Usage (Consumer Control) */
 	0xA1, 0x01,        /* Collection (Application) */
@@ -1879,6 +1890,7 @@ static const uint8_t kWujiHidTouchDescriptor[] = {
 	0x95, 0x01,
 	0x81, 0x03,        /* Padding */
 	0xC0               /* End Collection (Consumer) */
+#endif
 };
 
 static const uint8_t kWujiHidButtonDescriptor[] = {

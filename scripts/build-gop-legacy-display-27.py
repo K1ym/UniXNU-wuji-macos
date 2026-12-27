@@ -893,7 +893,8 @@ for stem in ('wuji_goodix_proto', 'wuji_usb_cdc_proto', 'wuji_scmi_cpufreq_proto
              'wuji_sensors_pb', 'wuji_sensors_ssc',
              'wuji_aw88480_proto', 'wuji_audio_gpr_proto'):
     dst = OUT / f'{stem}.o'
-    compile_c(SCRIPTS_DIR / f'{stem}.c', dst, size_opt=(stem != 'wuji_dpu_direct_proto'))
+    c_extra = (('-DWUJI_MACOS27=1',) if (MACOS and stem == 'wuji_goodix_proto') else ())
+    compile_c(SCRIPTS_DIR / f'{stem}.c', dst, extra=c_extra, size_opt=(stem != 'wuji_dpu_direct_proto'))
     board_objs.append(dst)
 
 bt_obj = OUT / 'wuji_bt.o'
@@ -930,7 +931,7 @@ compile_c(geni_src, geni_obj, extra=('-I', str(geni_src.parent)))
 board_objs.append(geni_obj)
 
 input_hw_obj = OUT / 'wuji_input_hw.o'
-compile_cpp(SCRIPTS_DIR / 'wuji_input_hw.cpp', input_hw_obj, extra=('-I', str(geni_src.parent)))
+compile_cpp(SCRIPTS_DIR / 'wuji_input_hw.cpp', input_hw_obj, extra=('-I', str(geni_src.parent), *(('-DWUJI_MACOS27=1',) if MACOS else ())))
 board_objs.append(input_hw_obj)
 
 hid_abi = json.loads(HID_ABI_PATH.read_text())

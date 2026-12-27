@@ -6,6 +6,8 @@
 // Splitting the collections completely eliminates IOHIDEventDriver 10x "null event" spam on button presses.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IODeviceTreeSupport.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSIterator.h>
@@ -303,6 +305,120 @@ findEventDriver(IORegistryEntry *parent, unsigned depth)
 }
 } /* namespace wuji_edge */
 
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+namespace {
+
+// Must match UniXNU/GopFramebuffer/NativeLegacyDisplay.cpp::containerID() byte-for-byte
+// so WindowServer pairs this digitizer with the built-in display via IOMFBUUID == displayUUID.
+void
+wuji_compute_display_uuid(char out[37])
+{
+	uint64_t seed = 0;
+	if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+		OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
+		if (id && id->getLength() >= sizeof(seed)) {
+			memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+		}
+		chosen->release();
+	}
+	static const char label[] = "builtin-display-container";
+	uint8_t u[16];
+	uint64_t h = 0xcbf29ce484222325ull;
+	for (unsigned i = 0; i < 8; ++i) {
+		h = (h ^ ((seed >> (8 * i)) & 0xff)) * 0x100000001b3ull;
+	}
+	for (unsigned half = 0; half < 2; ++half) {
+		for (const char *c = label; *c; ++c) {
+			h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+		}
+		h = (h ^ half) * 0x100000001b3ull;
+		for (unsigned i = 0; i < 8; ++i) {
+			u[half * 8 + i] = (uint8_t)(h >> (8 * i));
+		}
+	}
+	u[6] = (uint8_t)((u[6] & 0x0f) | 0x50);
+	u[8] = (uint8_t)((u[8] & 0x3f) | 0x80);
+	snprintf(out, 37,
+	    "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+	    u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
+	    u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+}
+
+IORegistryEntry *
+wuji_find_event_service(IORegistryEntry *parent, unsigned depth)
+{
+	if (!parent || depth == 0) {
+		return nullptr;
+	}
+	OSIterator *it = parent->getChildIterator(gIOServicePlane);
+	if (!it) {
+		return nullptr;
+	}
+	IORegistryEntry *found = nullptr;
+	while (OSObject *child = it->getNextObject()) {
+		IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, child);
+		if (!entry) {
+			continue;
+		}
+		if (entry->metaCast("IOHIDEventService")) {
+			found = entry;
+			break;
+		}
+		if ((found = wuji_find_event_service(entry, depth - 1)) != nullptr) {
+			break;
+		}
+	}
+	it->release();
+	return found;
+}
+
+bool
+wuji_has_digitizer_pair(IORegistryEntry *entry)
+{
+	if (!entry) {
+		return false;
+	}
+	OSObject *pageVal = entry->copyProperty("PrimaryUsagePage");
+	OSObject *usageVal = entry->copyProperty("PrimaryUsage");
+	OSNumber *page = OSDynamicCast(OSNumber, pageVal);
+	OSNumber *usage = OSDynamicCast(OSNumber, usageVal);
+	bool ok = page && usage &&
+	    page->unsigned32BitValue() == 0x0d &&
+	    usage->unsigned32BitValue() == 4;
+	OSSafeReleaseNULL(usageVal);
+	OSSafeReleaseNULL(pageVal);
+	return ok;
+}
+
+bool
+wuji_has_display_uuid(IORegistryEntry *entry)
+{
+	if (!entry) {
+		return false;
+	}
+	OSObject *v = entry->copyProperty("displayUUID");
+	bool ok = (OSDynamicCast(OSString, v) != nullptr);
+	OSSafeReleaseNULL(v);
+	return ok;
+}
+
+void
+wuji_stamp_digitizer_props(IORegistryEntry *entry, const char *uuid)
+{
+	if (!entry) {
+		return;
+	}
+	entry->setProperty("Built-In", kOSBooleanTrue);
+	entry->setProperty("DisplayIntegrated", kOSBooleanTrue);
+	entry->setProperty("PrimaryUsagePage", 0x0dULL, 32);
+	entry->setProperty("PrimaryUsage", 4ULL, 32);
+	entry->setProperty("kUSBContainerID", uuid);
+	entry->setProperty("displayUUID", uuid);
+}
+
+} // namespace
+#endif
+
 class WujiHidInput : public IOHIDDevice {
 	OSDeclareDefaultStructors(WujiHidInput)
 public:
@@ -318,6 +434,7 @@ public:
 	/* Non-virtual helpers (preserves exact 207-slot 24A446 IOHIDDevice PAC vtable layout!) */
 	void setButtonsOnly() { buttonsOnly = true; }
 	void tryInstallEdge() { ensureEdgeInstalled(); }
+	bool isMacosPaired() const { return edgeChecked; }
 	IOReturn publishTouchReport(const uint8_t report[WUJI_HID_TOUCH_RPT_LEN]);
 	IOReturn publishTouchReportWithTime(const uint8_t report[WUJI_HID_TOUCH_RPT_LEN], uint64_t timeStamp);
 	IOReturn publishButtonReport(const uint8_t report[WUJI_HID_BUTTON_RPT_LEN]);
@@ -361,13 +478,20 @@ WujiHidInput::init(OSDictionary *properties)
 		return false;
 	}
 	setProperty("Built-In", kOSBooleanTrue);
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	setProperty("HIDDefaultBehavior", kOSBooleanTrue);
+#else
 	setProperty("HIDDefaultBehavior", "");
+#endif
 	if (buttonsOnly) {
 		setProperty("PrimaryUsagePage", 12ULL, 32);
 		setProperty("PrimaryUsage", 1ULL, 32);
 		setProperty("VendorID", 0x27C6ULL, 32);
 		setProperty("ProductID", 0x9977ULL, 32);
 		setProperty("LocationID", 0x1A80001ULL, 32);
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+		setProperty("IOProbeScore", 50000ULL, 32);
+#endif
 	} else {
 		setProperty("DisplayIntegrated", kOSBooleanTrue);
 		setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
@@ -377,6 +501,12 @@ WujiHidInput::init(OSDictionary *properties)
 		setProperty("ProductID", 0x9976ULL, 32);  /* GT9976N */
 		setProperty("LocationID", 0x1A80000ULL, 32);
 		setProperty("ReportInterval", 8333ULL, 32);
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+		char uuid[37];
+		wuji_compute_display_uuid(uuid);
+		setProperty("kUSBContainerID", uuid);
+		setProperty("displayUUID", uuid);
+#endif
 	}
 	return true;
 }
@@ -443,8 +573,12 @@ WujiHidInput::handleOpen(IOService *forClient, IOOptionBits options, void *arg)
 OSString *
 WujiHidInput::newTransportString() const
 {
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	return OSString::withCString(buttonsOnly ? "SPMI" : "Virtual");
+#else
 	/* Matches 24A446 IOHIDEventDriver 'Peppy Touch Display' (Transport=FIFO, non-deferred). */
 	return OSString::withCString("FIFO");
+#endif
 }
 
 OSString *
@@ -475,17 +609,41 @@ WujiHidInput::newReportDescriptor(IOMemoryDescriptor **descriptor) const
 void
 WujiHidInput::ensureEdgeInstalled()
 {
-	if (buttonsOnly || edgeChecked) {
+	if (buttonsOnly) {
 		return;
 	}
 #if !defined(WUJI_MACOS27)
+	if (edgeChecked) {
+		return;
+	}
 	IORegistryEntry *driver = wuji_edge::findEventDriver(this, 4U);
 	if (driver) {
 		edgeChecked = true;
 		wuji_edge::install(driver);
 	}
 #else
-	edgeChecked = true;
+	IORegistryEntry *svc = wuji_find_event_service(this, 4U);
+	if (!svc) {
+		return;
+	}
+	IORegistryEntry *iface = svc->getParentEntry(gIOServicePlane);
+	bool svcOk = wuji_has_digitizer_pair(svc) && wuji_has_display_uuid(svc);
+	bool ifaceOk = !iface || (wuji_has_digitizer_pair(iface) && wuji_has_display_uuid(iface));
+	if (!svcOk || !ifaceOk) {
+		char uuid[37];
+		wuji_compute_display_uuid(uuid);
+		wuji_stamp_digitizer_props(svc, uuid);
+		if (iface) {
+			wuji_stamp_digitizer_props(iface, uuid);
+		}
+		if (!edgeChecked) {
+			const char *cname = svc->getMetaClass() ? svc->getMetaClass()->getClassName() : "?";
+			printf("wuji: hid: macOS digitizer paired (%s, uuid=%s)\n", cname, uuid);
+		}
+	}
+	if (wuji_has_digitizer_pair(svc) && wuji_has_display_uuid(svc)) {
+		edgeChecked = true;
+	}
 #endif
 }
 
@@ -650,6 +808,13 @@ wuji_hid_input_send_buttons(IOService *svc, const uint8_t report[WUJI_HID_BUTTON
 {
 	WujiHidInput *hid = OSDynamicCast(WujiHidInput, svc);
 	return hid ? hid->publishButtonReport(report) : kIOReturnNotReady;
+}
+
+bool
+wuji_hid_input_is_macos_paired(IOService *svc)
+{
+	WujiHidInput *hid = OSDynamicCast(WujiHidInput, svc);
+	return hid ? hid->isMacosPaired() : false;
 }
 
 void
