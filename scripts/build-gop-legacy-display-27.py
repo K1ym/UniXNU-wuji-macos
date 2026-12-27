@@ -42,6 +42,7 @@ HID_ABI_PATH = SCRIPTS_DIR / f'hid-device-{BUILD}.json'
 HID_ES_ABI_PATH = SCRIPTS_DIR / f'hid-event-service-{BUILD}.json'
 ACCEL_ABI_PATH = ROOT / f'scripts/data/ioaccelerator-base-abi-{BUILD}.json'
 AES_ABI_PATH = SCRIPTS_DIR / f'software-aes-{BUILD}.json'
+ETH_ABI_PATH = SCRIPTS_DIR / f'net-ether-{BUILD}.json'
 
 
 def run(cmd, timeout=300, **kw):
@@ -878,7 +879,8 @@ for stem in ('wuji_legacy_display_probe', 'wuji_dpu_direct', 'wuji_keystore', 'w
              'wuji_usb_cdc', 'wuji_hw_probes_io', 'wuji_wcn_power', 'wuji_wifi_pcie', 'wuji_haptics',
              'wuji_adsp_pas', 'wuji_sns_imu', 'wuji_aw88480', 'wuji_audio'):
     dst = OUT / f'{stem}.o'
-    compile_cpp(SCRIPTS_DIR / f'{stem}.cpp', dst, size_opt=(stem != 'wuji_dpu_direct'))
+    probe_extra = (('-DWUJI_MACOS27=1',) if (MACOS and stem == 'wuji_legacy_display_probe') else ())
+    compile_cpp(SCRIPTS_DIR / f'{stem}.cpp', dst, extra=probe_extra, size_opt=(stem != 'wuji_dpu_direct'))
     board_objs.append(dst)
 
 for stem in ('wuji_goodix_proto', 'wuji_usb_cdc_proto', 'wuji_scmi_cpufreq_proto', 'wuji_hw_probes',
@@ -1432,6 +1434,89 @@ board_objs += [aes_late, *aes_bind_objs, aes_probe_obj]
 print(f'SoftwareAES: {len(aes_used)} original bindings, {aes_vt} matches all {len(aes_slots)} PAC diversities')
 
 # ==============================================================================
+# 5d-mac. WujiEthernet en0 (macOS IONetworkingFamily IOEthernetController ABI)
+# ==============================================================================
+if MACOS:
+    require(ETH_ABI_PATH.is_file(), f'Missing Ethernet ABI fixture: {ETH_ABI_PATH}')
+    eth_abi = json.loads(ETH_ABI_PATH.read_text())
+    require(eth_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'Ethernet fixture kernelcache SHA mismatch')
+    require(eth_abi.get('collection_slide') == abi['collection_slide'], 'Ethernet fixture collection_slide mismatch')
+    eth_base = eth_abi.get('base_slots', BASE)
+    eth_out = OUT / 'ethernet'
+    eth_out.mkdir(parents=True, exist_ok=True)
+    # Apple published IONetworkingFamily-188 headers declare IONetworkController reserved slots 2-5 under __PRIVATE_SPI__.
+    ionet = ROOT / '.cache/IONetworkingFamily-188'
+    if not (ionet / 'IONetworkController.h').is_file():
+        ionet.parent.mkdir(parents=True, exist_ok=True)
+        run(['git', 'clone', '-q', '--depth', '1', '--branch', 'IONetworkingFamily-188',
+             'https://github.com/apple-oss-distributions/IONetworkingFamily.git', str(ionet)], timeout=180)
+    ionet_inc = eth_out / 'include/IOKit'
+    ionet_inc.mkdir(parents=True, exist_ok=True)
+    net_link = ionet_inc / 'network'
+    if net_link.is_symlink() or net_link.exists():
+        net_link.unlink()
+    net_link.symlink_to(ionet.resolve())
+    eth_obj = eth_out / 'wuji_ethernet.o'
+    compile_cpp(SCRIPTS_DIR / 'wuji_ethernet.cpp', eth_obj, extra=(
+        '-I', str(eth_out / 'include'),
+        '-idirafter', str(mac_kern_hdrs),
+        f'-DWUJI_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}',
+        f'-DWUJI_ETHERNET_INTERFACE_SIZE={eth_abi["interface_instance_size"]}',
+    ))
+    eth_raw = eth_obj.read_bytes()
+    eth_found = object_symbols(eth_raw)
+    eth_pure = int(eth_abi['pure_target'], 16)
+    eth_bindings = {n: int(v, 16) + slide for n, v in eth_abi['bindings'].items()}
+    eth_family = tuple(f'{len(c)}{c}' for c in (
+        'IONetworkController', 'IOEthernetController', 'IONetworkMedium',
+        'IONetworkInterface', 'IOEthernetInterface', 'IOOutputQueue',
+    ))
+    eth_used = {n for n, _, k in eth_found if k == 1 and any(c in n for c in eth_family)}
+
+    def eth_check_vtable(cls, base, base_slots):
+        vt = f'__ZTV{len(cls)}{cls}'
+        own = (f'__ZN{len(cls)}{cls}', f'__ZNK{len(cls)}{cls}')
+        entries = object_vtable(eth_raw, eth_found, vt, len(base_slots) + 1)
+        require(all(entries[:len(base_slots)]) and not entries[len(base_slots)],
+                f'{vt}: expected exactly {len(base_slots)} {base} entries')
+        override_slot = {}
+        for i, (name, word) in enumerate(entries[:len(base_slots)]):
+            require(word >> 63 and (word >> 48) & 1 and (word >> 49) & 3 == 0 and ((word >> 32) & 0xffff) == base_slots[i][1],
+                    f'{vt} slot {i} ({name}) PAC diversity mismatch (want {base_slots[i][1]:#x})')
+            if name.startswith(own):
+                pfx = own[0] if name.startswith(own[0]) else own[1]
+                override_slot[name[len(pfx):]] = i
+            elif any(c in name for c in eth_family):
+                require(base_slots[i][0] != eth_pure, f'{vt} slot {i} ({name}) inherits an abstract original slot')
+                require(eth_bindings.setdefault(name, base_slots[i][0] + slide) == base_slots[i][0] + slide,
+                        f'{vt} slot {i} ({name}): address mismatch against fixture')
+            else:
+                require(i < eth_base, f'{vt} slot {i} ({name}) not inherited within IOService base slots')
+        for name in sorted(eth_used - set(eth_bindings)):
+            tail = next((name[len(q):] for q in (f'__ZN{len(base)}{base}', f'__ZNK{len(base)}{base}') if name.startswith(q)), None)
+            if tail in override_slot:
+                eth_bindings[name] = base_slots[override_slot[tail]][0] + slide
+        eth_used.update(e[0] for e in entries[:len(base_slots)] if not e[0].startswith(own) and any(c in e[0] for c in eth_family))
+        return vt
+
+    eth_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi['slots']]
+    eth_if_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi['interface_slots']]
+    eth_vt = eth_check_vtable('WujiEthernet', 'IOEthernetController', eth_slots)
+    eth_if_vt = eth_check_vtable('WujiEthernetInterface', 'IOEthernetInterface', eth_if_slots)
+    require(not (eth_used - set(eth_bindings)), f'Ethernet unresolved imports: {sorted(eth_used - set(eth_bindings))}')
+    eth_bind_objs = emit_pac_bindings(
+        'eth',
+        {n: eth_bindings[n] for n in eth_used},
+        {n for n in eth_used if n.endswith('10gMetaClassE') or n.startswith('__ZTV')},
+        sdk,
+    )
+    eth_late = eth_out / 'wuji_ethernet.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_wuji_ethernet.cpp', eth_obj, eth_late])
+    board_objs += [eth_late, *eth_bind_objs]
+    print(f'Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(eth_slots)} slots, {eth_if_vt} matches {len(eth_if_slots)} slots')
+
+# ==============================================================================
 # 5e. ArmCpu 3c6a409 (Retarget Peripheral SPIs off CPU0 to Online P-cores)
 # ==============================================================================
 armcpu_dir = ROOT / 'drivers/ArmCpu'
@@ -1738,6 +1823,7 @@ for a in (archive, early):
     'hid_es_abi_sha256': None if MACOS else sha(HID_ES_ABI_PATH),
     'accel_abi_sha256': sha(ACCEL_ABI_PATH),
     'software_aes_abi_sha256': sha(AES_ABI_PATH),
+    'net_ether_abi_sha256': sha(ETH_ABI_PATH) if MACOS else None,
     'gpu_fw_embedded': has_real_gpu_fw,
 }, indent=2) + '\n')
 print(f'PASS: wuji {BUILD} arm64e stack archived ({len(board_objs)} objects -> {archive.name})')

@@ -26,3 +26,4 @@
 0039-oppo-hide-zero-cpu-frequency.patch
 0040-wuji-sysextd-not-copied.patch
 0041-oppo-read-failure-leaves-no-page.patch
+0042-wuji-ufs-support-msgbuf-and-builtin-args.patch

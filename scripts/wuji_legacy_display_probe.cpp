@@ -32,6 +32,9 @@ extern "C" uint32_t wuji_te_delay_us_for_phase(uint32_t phase_us, uint32_t windo
 extern "C" void wuji_te_get_diag(uint32_t *hz, uint32_t *period_us, uint32_t *locks);
 extern "C" void native_keystore_probe(void);
 extern "C" void wuji_software_aes_probe(void);
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+extern "C" void wuji_ethernet_probe(void);
+#endif
 extern "C" void wuji_input_schedule_probe(void);
 extern "C" void wuji_usb_cdc_schedule_probe(void);
 extern "C" void wuji_usb_xdci_schedule_probe(void);
@@ -913,12 +916,85 @@ native_legacy_display_probe(void)
 	native_legacy_display_checkpoint();
 }
 
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+namespace {
+void
+wuji_iokit_busy_report(void *, wait_result_t)
+{
+	char last[400] = "";
+	for (unsigned round = 1; round <= 20; ++round) {
+		IOSleep(15000);
+		IOService *root = IOService::getServiceRoot();
+		const UInt32 busy = root ? root->getBusyState() : 0;
+		char line[400];
+		int at = snprintf(line, sizeof(line), "wuji: IOKit busy %u:", (unsigned)busy);
+		unsigned shown = 0;
+		if (busy) {
+			if (IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively)) {
+				while (OSObject *object = it->getNextObject()) {
+					IOService *service = OSDynamicCast(IOService, object);
+					if (!service || !service->getBusyState()) {
+						continue;
+					}
+					bool busyChild = false;
+					if (OSIterator *children = service->getChildIterator(gIOServicePlane)) {
+						while (OSObject *child = children->getNextObject()) {
+							IOService *c = OSDynamicCast(IOService, child);
+							if (c && c->getBusyState()) {
+								busyChild = true;
+								break;
+							}
+						}
+						children->release();
+					}
+					if (busyChild) {
+						continue;
+					}
+					if (at > 0 && at < (int)sizeof(line) - 2) {
+						int w = snprintf(line + at, sizeof(line) - (size_t)at, " %s(%s,%u,%c)",
+						    service->getName(),
+						    service->getMetaClass()->getClassName(),
+						    (unsigned)service->getBusyState(),
+						    (service->getState() & kIOServiceMatchedState) ? 'm' : '-');
+						if (w > 0) {
+							at += (at + w < (int)sizeof(line)) ? w : ((int)sizeof(line) - 1 - at);
+						}
+					}
+					if (++shown >= 8) {
+						break;
+					}
+				}
+				it->release();
+			}
+		}
+		if (strcmp(line, last) != 0) {
+			IOLog("%s\n", line);
+			strlcpy(last, line, sizeof(last));
+		}
+		if (!busy && round > 2) {
+			break;
+		}
+	}
+	thread_terminate(current_thread());
+}
+} // namespace
+#endif
+
 void native_legacy_display_late_probe(void);
 void
 native_legacy_display_late_probe(void)
 {
 	native_keystore_probe();
 	wuji_software_aes_probe();
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+	wuji_ethernet_probe();
+	{
+		thread_t busyThread = nullptr;
+		if (kernel_thread_start(wuji_iokit_busy_report, nullptr, &busyThread) == KERN_SUCCESS) {
+			thread_deallocate(busyThread);
+		}
+	}
+#endif
 	wuji_input_schedule_probe();
 	wuji_usb_xdci_schedule_probe();
 	wuji_usb_cdc_schedule_probe();
@@ -981,6 +1057,16 @@ native_legacy_display_late_probe(void)
 			ranges->setObject(memory);
 			nub->setDeviceMemory(ranges);
 			nub->setName("NativeGOPFramebuffer");
+#if defined(WUJI_MACOS27) && WUJI_MACOS27
+			{
+				// Y700 Gen 5: 8.8-inch 1600x2560 OLED (~343 DPI) so macOS picks 2x HiDPI by default.
+				const uint32_t dotsPerInch = 343;
+				if (OSData *pitch = OSData::withBytes(&dotsPerInch, sizeof(dotsPerInch))) {
+					nub->setProperty("dot-pitch", pitch);
+					pitch->release();
+				}
+			}
+#endif
 			nubAttached = nub->attach(parent);
 			if (nubAttached) {
 				nubStarted = nub->start(parent);
@@ -1087,9 +1173,9 @@ native_legacy_display_late_probe(void)
 void
 native_exit_trace(int pid, const char *name, int status)
 {
-	(void)pid;
-	(void)name;
-	(void)status;
+	if (status != 0 && name != nullptr) {
+		IOLog("wuji: exit pid=%d %s status=0x%x\n", pid, name, (unsigned)status);
+	}
 }
 
 }

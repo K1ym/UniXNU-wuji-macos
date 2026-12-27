@@ -30,7 +30,7 @@ char PE_builtin_boot_args[] =
     "offline-legacy-phase=4 dpu-scanout=2 dpu-vsync-irq=1 dpu-vblank=1 "
     "vsync=120 vsync-fixed=1 ca-triple-buffer=1 fb-gpu=1 fb-bgra=1 fb-half=2 "
     "pagani-gpu-speedbin=1 pagani-gpu-acd=1 pagani-gpu-dcvs-min=222 "
-    "pagani-gpu-ddr-floor=3 ci-mps=0";
+    "pagani-gpu-ddr-floor=3 ci-mps=0 ethernet=1";
 
 #define WUJI_LOG_RING_BYTES 65536U
 static uint8_t wuji_log_ring[WUJI_LOG_RING_BYTES];

@@ -412,7 +412,10 @@ extern "C" size_t wuji_gpu_format_status(char *out, size_t max_len)
     if (n + 160u < max_len) {
         const auto &md = native_adreno_metal_diag;
         r = snprintf(out + n, max_len - n,
-            "  DIAG m=%u last=%u/0x%x ext=%u/0x%x(%u/%u) tun=%u vw=%u/%u/%u/%u/0x%x ngp=%u/%u/%u/%u/0x%x\r\n",
+            "  DIAG opens=%u prop=%u nrd=%u/%s st0=%s m=%u last=%u/0x%x ext=%u/0x%x(%u/%u) tun=%u vw=%u/%u/%u/%u/0x%x ngp=%u/%u/%u/%u/0x%x\r\n",
+            (unsigned)md.opens, (unsigned)md.property_reads, (unsigned)md.name_reads,
+            md.name_reader[0] ? md.name_reader : "-",
+            md.starter[0][0] ? md.starter[0] : "-",
             (unsigned)md.marks_total, (unsigned)md.last_selector, (unsigned)md.last_status,
             (unsigned)md.ext_selector, (unsigned)md.ext_status, (unsigned)md.ext_in, (unsigned)md.ext_out,
             (unsigned)md.tunnel_calls,
