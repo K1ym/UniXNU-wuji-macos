@@ -296,7 +296,10 @@ jobs:
 
           bash "$UNIXNU_DEVICE/scripts/build-wuji-touch-macos.sh" "$RUNNER_TEMP/wujitouch-out"
           WUJITOUCH_CDHASH=$(cat "$RUNNER_TEMP/wujitouch-out/cdhash.txt")
-          python3 scripts/make-macos-autologin-addon.py "$RUNNER_TEMP/autologin-addon.bin" --user wuji
+          rm -f "$RUNNER_TEMP/autologin-addon.bin" "$RUNNER_TEMP/gpuaddon-wuji.bin" "$RUNNER_TEMP/owner-trust-wuji.bundle"
+          printf 'wuji\n' | python3 scripts/make-macos-autologin-addon.py \
+            --user wuji --password-stdin \
+            "$ORIG_ADDON" "$RUNNER_TEMP/autologin-addon.bin"
 
           OVERLAY="$RUNNER_TEMP/wuji-overlay"
           rm -rf "$OVERLAY"
@@ -308,7 +311,7 @@ jobs:
           find "$OVERLAY" -type f -exec chmod 644 {} +
           chmod 755 "$OVERLAY/Applications/WujiTouch.app/Contents/MacOS/WujiTouch"
 
-          python3 scripts/addon-add-dir.py "$ORIG_ADDON" "$RUNNER_TEMP/gpuaddon-wuji.bin"             Applications "$OVERLAY/Applications" Library "$OVERLAY/Library"             --addon "$RUNNER_TEMP/autologin-addon.bin"
+          python3 scripts/addon-add-dir.py "$RUNNER_TEMP/autologin-addon.bin" "$RUNNER_TEMP/gpuaddon-wuji.bin" Applications "$OVERLAY/Applications" Library "$OVERLAY/Library"
           python3 scripts/trust-append-module.py "$ORIG_TRUST" "$RUNNER_TEMP/owner-trust-wuji.bundle"             "$WUJITOUCH_CDHASH"
 
           python3 - "$RUNNER_TEMP/gpuaddon-wuji.bin" "$RUNNER_TEMP/owner-trust-wuji.bundle" "$WUJITOUCH_CDHASH" <<'PY'
