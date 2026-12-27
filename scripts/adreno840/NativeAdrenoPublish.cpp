@@ -427,7 +427,7 @@ IOReturn AGXDeviceUserClient::mount(bool kernel)
         return kIOReturnNoMemory;
     }
     strlcpy(box->name,name_,sizeof box->name);
-    const bool render_server=!kernel && !strncmp(name_,"backboardd",sizeof name_);
+    const bool render_server=!kernel && !strncmp(name_,NativeAdrenoRenderServerName,sizeof name_);
     const bool large=!kernel && NativeAdrenoListNamesProcess(NativeAdrenoLargeClientList,name_,sizeof name_);
     const bool listed=!kernel && NativeAdrenoListNamesProcess(NativeAdrenoSandboxGrantList,name_,sizeof name_);
     IOLockLock(g.lock);
@@ -1388,7 +1388,7 @@ extern "C" void native_adreno_recovery_begin(bool charge_culprit)
     else {
         native_adreno_hang_culprits[3]=oldest;
         CoreBox *box=oldest?slotBox(oldest):nullptr;
-        if(box && strncmp(box->name,"backboardd",sizeof box->name)) {
+        if(box && strncmp(box->name,NativeAdrenoRenderServerName,sizeof box->name)) {
             native_adreno_hang_culprits[0]=native_adreno_hang_culprits[0]+1;
             if(NativeAdrenoClientRecord *record=clientRecord(box->name))record->hangs=record->hangs+1;
         } else native_adreno_hang_culprits[1]=native_adreno_hang_culprits[1]+1;

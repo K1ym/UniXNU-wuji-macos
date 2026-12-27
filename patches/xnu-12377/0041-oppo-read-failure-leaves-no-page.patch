@@ -1,0 +1,73 @@
+# From OPPO-Pad-Mini-macOS-Release, board/opd2515/patches/xnu/0023 (35fdcb3, BSD-2-Clause-Patent), the parts of vm_pageout and vm_upl as they are: a read that fails half way leaves no page behind that was never filled. APFS asks for a whole 16 KiB block and names the one 4 KiB page it needs; the others are not "clustered", so the abort kept them, marked restart or error, and the next request took them for valid pages. From then on the block failed its hash for good (error 94): 36 blocks in the logs of images 166 and 191, each behind a "Cannot allocate memory(12)".
+# Ours, the same from the other side (decmpfs.c): read() of a compressed file covers resident pages too. When it is given up nothing is zeroed any more: the abort keeps those pages, validated as they were. Seen three times with error 12, what became of the pages is not known.
+# Known limit, as in Apple's own code: a resident page that such a read had already written over before it was given up stays valid with what was written. That is only wrong when the read brought wrong data and the same stretch had a resident page.
+diff --git a/bsd/kern/decmpfs.c b/bsd/kern/decmpfs.c
+index 9409556..f42206d 100644
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -1863,8 +1863,10 @@ decompress:
+ 			did_read = 0;
+ 		}
+ 
+-		/* zero out the remainder of the last page */
+-		memset((char*)data + did_read, 0, (size_t)(curUplSize - did_read));
++		/* zero out the remainder of the last page; a read that is given up leaves the pages that were resident before it */
++		if (!abort_read) {
++			memset((char*)data + did_read, 0, (size_t)(curUplSize - did_read));
++		}
+ 		if (!err && verify_block_size) {
+ 			size_t cur_verify_block_size = verify_block_size;
+ 
+diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
+index 3489b6b..36283ba 100644
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -7336,6 +7336,15 @@ check_busy:
+ 				if (dst_page->vmp_laundry) {
+ 					vm_pageout_steal_laundry(dst_page, FALSE);
+ 				}
++				if ((dst_page->vmp_restart || VMP_ERROR_GET(dst_page)) &&
++				    !VM_PAGE_WIRED(dst_page)) {
++					/*
++					 * Never promote a previously aborted (restart/error) page
++					 * into a valid UPL entry; discard it so a fresh page is read.
++					 */
++					VM_PAGE_FREE(dst_page);
++					continue;
++				}
+ 			} else {
+ 				if (object->private) {
+ 					/*
+@@ -9905,6 +9914,7 @@ upl_range_needed(
+ 
+ 	size_in_pages = upl_adjusted_size(upl, PAGE_MASK) / PAGE_SIZE;
+ 
++	upl->flags |= UPL_HAS_NEEDED;
+ 	while (count-- && index < size_in_pages) {
+ 		upl->page_list[index++].needed = TRUE;
+ 	}
+diff --git a/osfmk/vm/vm_pageout_xnu.h b/osfmk/vm/vm_pageout_xnu.h
+index 9a5058c..193bade 100644
+--- a/osfmk/vm/vm_pageout_xnu.h
++++ b/osfmk/vm/vm_pageout_xnu.h
+@@ -275,6 +275,7 @@ struct upl {
+ #define UPL_MAP_EXCLUSIVE_WAIT  0x00200000
+ #define UPL_HAS_FS_VERIFY_INFO  0x00400000
+ #define UPL_HAS_WIRED           0x00800000
++#define UPL_HAS_NEEDED          0x01000000
+ 
+ /* flags for upl_create flags parameter */
+ #define UPL_CREATE_EXTERNAL     0
+diff --git a/osfmk/vm/vm_upl.c b/osfmk/vm/vm_upl.c
+index 67237fe..5c79a7c 100644
+--- a/osfmk/vm/vm_upl.c
++++ b/osfmk/vm/vm_upl.c
+@@ -364,7 +364,7 @@ process_upl_to_abort:
+ 					m->vmp_unusual = TRUE;
+ 					must_free = FALSE;
+ 				}
+-				if (m->vmp_clustered && needed == FALSE) {
++				if ((m->vmp_clustered || (upl->flags & UPL_HAS_NEEDED)) && needed == FALSE) {
+ 					/*
+ 					 * This page was a part of a speculative
+ 					 * read-ahead initiated by the kernel

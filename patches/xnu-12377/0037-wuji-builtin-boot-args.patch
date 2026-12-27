@@ -1,0 +1,39 @@
+wuji: read the board's built-in switches
+
+PE_parse_boot_argn and PE_parse_boot_arg_str look an argument up in PE_builtin_boot_args (package/BootWatchdogPolicy.c) when the
+command line, about 1000 bytes on this tablet, does not have it; the command line wins. As UniXNU-sheng's bring-up patch. macOS only:
+the iPadOS image passes everything on its command line.
+
+diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
+index 1ef8caa..832dae6 100644
+--- a/pexpert/gen/bootargs.c
++++ b/pexpert/gen/bootargs.c
+@@ -188,13 +188,17 @@ gotit:
+ 	return arg_found;
+ }
+ 
++/* wuji: the switches a board builds into its kernel (static_if_common.c has the empty default); the command line wins. */
++extern char PE_builtin_boot_args[];
++
+ boolean_t
+ PE_parse_boot_argn(
+ 	const char      *arg_string,
+ 	void            *arg_ptr,
+ 	int                     max_len)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE);
++	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE) ||
++	       PE_parse_boot_argn_internal(PE_builtin_boot_args, arg_string, arg_ptr, max_len, FALSE);
+ }
+ 
+ boolean_t
+@@ -214,7 +218,8 @@ PE_parse_boot_arg_str(
+ 	char            *arg_ptr,
+ 	int                     strlen)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE);
++	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE) ||
++	       PE_parse_boot_argn_internal(PE_builtin_boot_args, arg_string, arg_ptr, strlen, TRUE);
+ }
+ 
+ #if defined(CONFIG_XNUPOST)

@@ -1,0 +1,18 @@
+# OPPO-Pad-Mini-macOS-Release, board/opd2515/patches/xnu/0042 (BSD-2-Clause-Patent), as it is: hw.cpufrequency* are absent on Apple silicon; a 0 makes some installers refuse.
+diff --git a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
+index e67ea79..6123d6d 100644
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -856,7 +856,11 @@ sysctl_cpu_frequency
+ (__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, __unused struct sysctl_req *req)
+ {
+ 
+-#if DEBUG || DEVELOPMENT || !defined(__arm64__)
++/* OPD2515: gPEClockFrequencyInfo is not populated with Apple CPU frequency
++ * tables, so the development-kernel branch exposes deprecated hw.cpufrequency*
++ * as zero. Release arm64 XNU returns ENOENT for these sysctls; match that
++ * behavior so installer capability checks see the fields as absent. */
++#if 0
+ 	switch (arg2) {
+ 	case HW_LOCAL_FREQUENCY:
+ 		return SYSCTL_RETURN(req, gPEClockFrequencyInfo.cpu_frequency_hz);

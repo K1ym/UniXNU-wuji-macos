@@ -260,9 +260,16 @@ IOReturn kMetalPrepare(Adreno830MetalReport *report)
 {
     *report={};
     report->step=1;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    /* macOS: Metal discovers accelerators via IOServiceMatching("IOAccelerator") from IOGraphicsFamily. */
+    report->kext=OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
+    if(report->kext)return kIOReturnNotFound;
+    const OSSymbol *name=OSSymbol::withCString("IOAccelerator");
+#else
     report->kext=OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
     if(report->kext)return kIOReturnNotFound;
     const OSSymbol *name=OSSymbol::withCString("IOAcceleratorES");
+#endif
     const OSMetaClass *parent=name?OSMetaClass::getMetaClassWithName(name):nullptr;
     if(name)name->release();
     report->parent_bytes=parent?parent->getClassSize():0;
@@ -290,6 +297,11 @@ IOReturn kMetalPrepare(Adreno830MetalReport *report)
      * (NativeAdrenoSandboxGrantList, NativeAdrenoPublish.h, the poster extensions among them). No Apple device identity is claimed. */
     accelerator->setProperty("MetalPluginName","NativeAdrenoMetal");
     accelerator->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice");
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    accelerator->setProperty("IOGLBundleName","AppleMetalOpenGLRenderer");
+    accelerator->setProperty("model","Adreno 840");
+    accelerator->setProperty("gpu-core-count",12,32);
+#endif
     accelerator->setProperty("NativeSandboxGrantProcess",NativeAdrenoSandboxGrantList);
     /* Every process's open, with the optional zzwc-native-adreno-sandbox-grant-all.patch (inert without it; NativeAdrenoPublish.h). */
     if(NativeAdrenoSandboxGrantAll)accelerator->setProperty("NativeSandboxGrantAll",kOSBooleanTrue);
@@ -300,11 +312,28 @@ IOReturn kMetalPrepare(Adreno830MetalReport *report)
 IOReturn kMetalCommit(Adreno830MetalReport *report)
 {
     if(!metalAccelerator)return kIOReturnNotReady;
-    if(!metalAccelerator->attach(IOService::getPlatform())) {
+    IOService *attachParent=IOService::getPlatform();
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    /* System Information lists the GPU as the first child of a service named "sgx" (no device_type). */
+    bool gpuNodeUp=false;
+    IOService *gpuNode=new IOService;
+    if(gpuNode && gpuNode->init()) {
+        gpuNode->setName("sgx");
+        if(gpuNode->attach(attachParent)) {
+            attachParent=gpuNode;
+            gpuNodeUp=true;
+        }
+    }
+    if(gpuNode)gpuNode->release();
+#endif
+    if(!metalAccelerator->attach(attachParent)) {
         metalAccelerator->release();metalAccelerator=nullptr;
         return kIOReturnNotAttached;
     }
     metalAccelerator->registerService();
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    if(gpuNodeUp)attachParent->registerService();
+#endif
     report->step=5;
     return kIOReturnSuccess;
 }

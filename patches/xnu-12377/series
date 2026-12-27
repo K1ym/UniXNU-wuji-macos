@@ -21,3 +21,8 @@
 0034-iceland-block-descriptor-pac.patch
 0035-iceland-arm64e-ptmf-workloop.patch
 0036-iceland-darwin26-lockdown-sysctl.patch
+0037-wuji-builtin-boot-args.patch
+0038-oppo-vm-align-64bit-user-va-16k.patch
+0039-oppo-hide-zero-cpu-frequency.patch
+0040-wuji-sysextd-not-copied.patch
+0041-oppo-read-failure-leaves-no-page.patch

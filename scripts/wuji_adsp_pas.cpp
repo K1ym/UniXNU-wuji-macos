@@ -148,6 +148,26 @@ volatile uint32_t gStartOnce = 0U;
 IOLock           *gLock      = nullptr;
 AdspRuntime      *gRt        = nullptr;
 
+
+/* Zero WriteCombine/Device-mapped memory using volatile stores (avoids ARM64 DC ZVA alignment faults). */
+void
+zeroWc(volatile uint8_t *dst, size_t n)
+{
+	while (n && ((reinterpret_cast<uintptr_t>(dst) & 7U) != 0U)) {
+		*dst++ = 0U;
+		--n;
+	}
+	volatile uint64_t *d64 = reinterpret_cast<volatile uint64_t *>(dst);
+	while (n >= 8U) {
+		*d64++ = 0ULL;
+		n -= 8U;
+	}
+	dst = reinterpret_cast<volatile uint8_t *>(d64);
+	while (n--) {
+		*dst++ = 0U;
+	}
+}
+
 AdspRuntime *
 ensureRuntime(void)
 {
@@ -775,7 +795,7 @@ authenticateHeader(AdspRuntime *rt, struct wuji_fat16_vol *vol, ModemSplitImage 
 		return -ENOMEM;
 	}
 	uint8_t *va = reinterpret_cast<uint8_t *>(img->metaMap->getVirtualAddress());
-	bzero(va, (size_t)allocBytes); /* Zero-pad tail to 4 KiB page boundary */
+	zeroWc(va, (size_t)allocBytes); /* Zero-pad tail to 4 KiB page boundary without DC ZVA */
 	SplitReadCtx sctx = { vol, img };
 	if (qcom_mdt_metadata(&img->mdt, mdtVirtualRead, &sctx, va, metaBytes) != QcomMdtOk) {
 		releaseSplitImage(img);
@@ -849,7 +869,7 @@ loadSegments(struct wuji_fat16_vol *vol, ModemSplitImage *img,
 			done += n;
 		}
 		if (rc == 0 && seg.memory_size > seg.file_size) {
-			bzero(dst + seg.file_size, (size_t)(seg.memory_size - seg.file_size));
+			zeroWc(dst + seg.file_size, (size_t)(seg.memory_size - seg.file_size));
 		}
 	}
 	__asm__ volatile("dsb sy" ::: "memory");

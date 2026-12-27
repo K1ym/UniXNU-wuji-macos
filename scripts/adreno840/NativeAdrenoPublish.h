@@ -153,11 +153,18 @@ static inline unsigned NativeAdrenoFaultNote(const NativeAdrenoClientWindow *win
  * reach no Metal device in their code and are left out. NativeAdrenoLargeClientList: the processes whose connections prefer a large
  * window (slots 1..NativeAdrenoLargeSlots): the long-lived clients that had 682 MiB windows before (R1: widgets blank in 170 MiB;
  * int-198: iconservicesagent reached 128 MiB). */
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+inline constexpr char NativeAdrenoRenderServerName[]="WindowServer";
+inline constexpr char NativeAdrenoLargeClientList[]="loginwindow,Finder,Dock,Safari,com.apple.WebKit.GPU,iconservicesagent";
+#else
+inline constexpr char NativeAdrenoRenderServerName[]="backboardd";
+inline constexpr char NativeAdrenoLargeClientList[]="WidgetRenderer_Default,PosterBoard,iconservicesagent";
+#endif
 inline constexpr char NativeAdrenoSandboxGrantList[]=
+    "WindowServer,loginwindow,Finder,Dock,SystemUIServer,corebrightnessd,Installer Progress,"
     "backboardd,iconservicesagent,WidgetRenderer_Default,PosterBoard,AegirPoster,KaleidoscopePoster,PhotosPosterProvider,"
     "AmbientPhotoFramePosterProvider,MercuryPosterExtension,MonogramPosterExtension,HelloPosterExtension,PridePosterExtension,"
     "RhizomePoster,ExtragalacticPoster,EmojiPosterExtension,AvatarPosterExtension,WeatherPoster,LegacyPoster";
-inline constexpr char NativeAdrenoLargeClientList[]="WidgetRenderer_Default,PosterBoard,iconservicesagent";
 /* The accelerator's NativeSandboxGrantAll (2026-10-30): with the optional XNU patch zzwc-native-adreno-sandbox-grant-all.patch every
  * process's open of this accelerator's user client is granted in place of its sandbox's verdict (setting its properties is not), so
  * an app or extension the plugin's NativeAdrenoMetal.clients names by class (@apps, @extensions) is never refused by a profile that

@@ -1,0 +1,19 @@
+# Ours: sysextd is not copied for a report when it passes its soft memory limit; the copy makes it abort in the middle of installing a system extension.
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+index 55572a7..bb58b6c 100644
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -7393,6 +7393,13 @@ PROC_CROSSED_HIGH_WATERMARK__SEND_EXC_RESOURCE_AND_SUSPEND(int max_footprint_mb,
+ 		if (disable_exc_resource_during_audio && audio_active && task->task_jetsam_realtime_audio) {
+ 			printf("process %s[%d] crossed memory high watermark (%d MB); EXC_RESOURCE "
+ 			    "suppressed due to audio playback.\n", procname, pid, max_footprint_mb);
++		} else if (strcmp(procname, "sysextd") == 0) {
++			/*
++			 * While the copy lives the task's own heap is copy-on-write, and its madvise(MADV_FREE_REUSABLE) fails with
++			 * EINVAL. sysextd passes its 30 MB while it stages a system extension, takes the ENOENT of a path it is about
++			 * to create for that EINVAL, and aborts: no system extension could be installed.
++			 */
++			printf("process sysextd[%d] crossed memory high watermark (%d MB); not reported.\n", pid, max_footprint_mb);
+ 		} else {
+ 			task_enqueue_exception_with_corpse(task, EXC_RESOURCE,
+ 			    code, EXCEPTION_CODE_MAX, NULL, FALSE);
