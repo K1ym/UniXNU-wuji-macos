@@ -62,38 +62,52 @@ static bool vadcReadVphMv(uint32_t *mvOut) {
 	if (!wuji_spmi_find_periph(kVadcSid, kVadcPid, &apid, &owner) || owner != 0U) {
 		return false;
 	}
-	uint8_t r45 = 0U, rE5 = 0U;
-	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x45U, &r45, 1U) ||
-	    !wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0xE5U, &rE5, 1U) ||
-	    (r45 != 0U || rE5 != 0U)) {
-		return false;
-	}
-	uint8_t seq = 0U;
-	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x4FU, &seq, 1U)) return false;
-	uint8_t params[12] = {
-		kVphTargetCh, kVphTargetSid, 0x00U, 0x10U,
-		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-		static_cast<uint8_t>(seq + 1U)
-	};
-	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x44U, params, sizeof(params))) return false;
-	uint8_t trig = 1U;
-	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0xE5U, &trig, 1U)) return false;
-
-	bool eoc = false;
-	for (unsigned i = 0U; i < 60U; ++i) {
-		IODelay(250);
-		uint8_t st = 0U;
-		if (wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x5CU, &st, 1U) && (st & 0x01U)) {
-			eoc = true;
+	/* Exact register handshake disassembled from stock SM8850 qcom-spmi-adc5-gen3.ko:
+	 * wait SDAM_READY (0x45)==1 && TRIG_SET (0xE5)==0 (<= 30 ms). */
+	uint8_t r45 = 0xFFU, rE5 = 0xFFU;
+	bool ready = false;
+	for (unsigned i = 0U; i < 150U; ++i) {
+		if (wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x45U, &r45, 1U) &&
+		    wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0xE5U, &rE5, 1U) &&
+		    r45 == 0x01U && rE5 == 0x00U) {
+			ready = true;
 			break;
 		}
+		IODelay(200);
 	}
-	if (!eoc) return false;
-	uint8_t data[2] = { 0U, 0U };
-	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x5DU, data, 2U)) return false;
-	uint16_t raw = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
-	if (raw == 0x8000U) return false;
-	uint32_t mv = wuji_vph_code_to_mv(raw);
+	if (!ready) return false;
+	uint8_t cfg[7];
+	if (!wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x4FU, cfg, sizeof(cfg))) return false;
+	cfg[0] = static_cast<uint8_t>(kVphTargetSid & 0x1FU);     /* 0x4F: bus_id=0, SID=1 (PMH0101) */
+	cfg[1] = 0x80U;                                           /* 0x50: enable */
+	cfg[2] = 0x01U;                                           /* 0x51: single channel */
+	cfg[3] = static_cast<uint8_t>((cfg[3] & ~0x3CU) | 0x28U); /* 0x52: cal=2 (ABS), decim=2 (840) */
+	cfg[4] = static_cast<uint8_t>((cfg[4] & 0x78U) | 0x80U);  /* 0x53: avg=0, bit7=1 */
+	cfg[5] = kVphTargetCh;                                    /* 0x54: channel 0x8E */
+	cfg[6] = static_cast<uint8_t>(cfg[6] & 0xF0U);            /* 0x55: hw_settle=0 */
+	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x4FU, cfg, sizeof(cfg))) return false;
+	uint8_t trig = 0x01U;
+	if (!wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0xE5U, &trig, 1U)) return false;
+
+	bool done = false;
+	uint8_t last_st = 0U;
+	for (unsigned i = 0U; i < 750U; ++i) {
+		if (wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x4AU, &last_st, 1U) && (last_st & 0x01U)) {
+			done = true;
+			break;
+		}
+		IODelay(200);
+	}
+	uint8_t raw[2] = { 0U, 0U };
+	bool read_ok = done && wuji_spmi_read_bytes(kVadcSid, kVadcPid, 0x5CU, raw, 2U);
+	uint8_t one = 0x01U, zero = 0x00U;
+	(void)wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x4BU, &one, 1U);
+	(void)wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0x50U, &zero, 1U);
+	(void)wuji_spmi_write_bytes(kVadcSid, kVadcPid, 0xE5U, &one, 1U);
+	if (!read_ok) return false;
+	uint16_t code = static_cast<uint16_t>(static_cast<uint16_t>(raw[0]) | (static_cast<uint16_t>(raw[1]) << 8));
+	if (code == 0x8000U) return false;
+	uint32_t mv = wuji_adc5_gen4_code_to_vph_mv(code);
 	if (mv < 2800U || mv > 4600U) return false;
 	*mvOut = mv;
 	return true;
@@ -320,7 +334,7 @@ class WujiBattery : public IOPMPowerSource {
 			return;
 		}
 		gVadcOk++;
-		uint32_t pct = wuji_vph_mv_to_pct(mv);
+		uint32_t pct = wuji_vbat_mv_to_percent(mv);
 		setBatteryInstalled(true);
 		setExternalConnected(false);
 		setExternalChargeCapable(false);
