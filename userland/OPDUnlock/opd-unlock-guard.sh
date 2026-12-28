@@ -81,8 +81,17 @@ if [ "$old_boot" != "$boot" ]; then
     [ -n "$why" ] || record start
 fi
 
+user_ticks=0
 while :; do
     echo "$boot" > "$root/var/run/opd-unlock-guard.beat"   # opd-unlockd switches nothing on without it
+    # While logged into the desktop (state == ok), keep the heartbeat fresh every 10s via pure shell
+    # without spawning timeout/pgrep/scutil (each exec triggers 114 MiB DYLD shared-region unnest);
+    # re-verify daemon and console state once per minute (6 ticks).
+    if [ "$state" = ok ] && [ "$user_ticks" -gt 0 ] && [ "$user_ticks" -lt 6 ]; then
+        user_ticks=$((user_ticks + 1))
+        sleep 10
+        continue
+    fi
     # opd-unlockd stops an audiomxd that spins; without opd-unlockd nobody would let it go on.
     limit 5 pgrep -x opd-unlockd > /dev/null
     [ $? != 1 ] || case $(limit 5 ps -axo state=,comm= | awk '/\/audiomxd$/ { print $1 }') in
@@ -91,12 +100,12 @@ while :; do
 
     case $(console) in
     user)
-        last='' strikes=0 why=''
+        last='' strikes=0 why='' user_ticks=1
         record ok
         sleep 10
         continue ;;
-    login) ;;
-    *) sleep 3; continue ;;
+    login) user_ticks=0 ;;
+    *) user_ticks=0; sleep 3; continue ;;
     esac
 
     if [ -z "$last" ]; then   # each start and each lock begins afresh, and the half minute runs from here

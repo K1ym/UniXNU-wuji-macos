@@ -78,7 +78,7 @@ def write_config_and_plist(out: Path, macos: bool) -> None:
         ],
         "RunAtLoad": True,
         "KeepAlive": True,
-        "ThrottleInterval": 3,
+        "ThrottleInterval": 15,
         "UserName": "root",
         "Umask": 0o77,
         "ProcessType": "Interactive",
