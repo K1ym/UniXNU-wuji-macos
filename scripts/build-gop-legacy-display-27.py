@@ -469,11 +469,16 @@ disp_patches = [
         '            fenceTimer->setTimeoutUS(1000);\n        } else {'
     ),
     (
-        '        const uint32_t flush=mdp[kCtlFlush/4];\n'
-        '        bool pending=(flush&0x3)!=0;',
-        '        uint32_t flush=0;\n'
-        '        bool pending=wuji_dpu_flush_pending(&flush);\n'
-        '        if(wuji_dpu_faulted()){directOn=false;directBoot=true;shownSlot=-1;}'
+        '        const uint32_t flush=mdp?mdp[kCtlFlush/4]:0u;\n',
+        '        uint32_t flush=0u;\n'
+        '        bool wujiPending=wuji_dpu_flush_pending(&flush);\n'
+        '        if(wuji_dpu_faulted()){directOn=false;directBoot=true;shownSlot=-1;}\n'
+    ),
+    (
+        '            } else if(!counterPending) {\n'
+        '                pending=(flush&0x3)!=0;\n',
+        '            } else if(!counterPending) {\n'
+        '                pending=wujiPending;\n'
     ),
     (
         '        uint32_t bootIova=kBootIova;\n'
@@ -482,8 +487,8 @@ disp_patches = [
         '        uint32_t bootStride=wuji_dpu_panel_stride();'
     ),
     (
-        '        if(nativeFull && directOn && !half && !gpuBypass && !latchRequest) {',
-        '        wuji_backlight_note_frame();\n        if(nativeFull && directOn && !half && !gpuBypass && !latchRequest) {'
+        '        if(!ml && nativeFull && directOn && !half && !gpuBypass && !latchRequest) {',
+        '        wuji_backlight_note_frame();\n        if(!ml && nativeFull && directOn && !half && !gpuBypass && !latchRequest) {'
     ),
     # Hook Wuji sleep/wake into setPowerState() — macOS 27.3 (26C5035r) IOMobileFramebufferLegacy has no requestPowerChange slot.
     (
@@ -879,7 +884,8 @@ for stem in ('wuji_legacy_display_probe', 'wuji_dpu_direct', 'wuji_keystore', 'w
              'wuji_usb_cdc', 'wuji_hw_probes_io', 'wuji_wcn_power', 'wuji_wifi_pcie', 'wuji_haptics', 'wuji_soccp', 'wuji_fairplay_identity',
              'wuji_adsp_pas', 'wuji_sns_imu', 'wuji_aw88480', 'wuji_audio'):
     dst = OUT / f'{stem}.o'
-    probe_extra = (('-DWUJI_MACOS27=1',) if (MACOS and stem == 'wuji_legacy_display_probe') else ())
+    probe_extra = (('-DWUJI_MACOS27=1',) if (MACOS and stem == 'wuji_legacy_display_probe') else
+                   ('-DWUJI_MACOS=1',) if (MACOS and stem == 'wuji_dpu_direct') else ())
     compile_cpp(SCRIPTS_DIR / f'{stem}.cpp', dst, extra=probe_extra, size_opt=(stem != 'wuji_dpu_direct'))
     board_objs.append(dst)
 

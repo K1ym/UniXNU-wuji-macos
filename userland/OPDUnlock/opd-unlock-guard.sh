@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # opd-unlock-guard.sh — root LaunchDaemon. Nobody may stay locked out: when the last start ended with
 # somebody at the login screen who could not get in, this start puts Apple's own rule back.
@@ -81,6 +81,20 @@ if [ "$old_boot" != "$boot" ]; then
     [ -n "$why" ] || record start
 fi
 
+# Zero-exec builtin sleep via persistent RDWR FIFO (avoids /bin/sleep DYLD unnest every 10s).
+nap_builtin=0
+nap_fifo="$root/var/run/opd-unlock-guard.fifo"
+if rm -f "$nap_fifo" && mkfifo -m 600 "$nap_fifo" 2>/dev/null && exec 3<>"$nap_fifo" 2>/dev/null; then
+    nap_builtin=1
+fi
+nap() {
+    if [ "$nap_builtin" = 1 ]; then
+        read -r -t "$1" _ <&3 2>/dev/null || :
+    else
+        sleep "$1"
+    fi
+}
+
 user_ticks=0
 while :; do
     echo "$boot" > "$root/var/run/opd-unlock-guard.beat"   # opd-unlockd switches nothing on without it
@@ -89,7 +103,7 @@ while :; do
     # re-verify daemon and console state once per minute (6 ticks).
     if [ "$state" = ok ] && [ "$user_ticks" -gt 0 ] && [ "$user_ticks" -lt 6 ]; then
         user_ticks=$((user_ticks + 1))
-        sleep 10
+        nap 10
         continue
     fi
     # opd-unlockd stops an audiomxd that spins; without opd-unlockd nobody would let it go on.
@@ -102,16 +116,16 @@ while :; do
     user)
         last='' strikes=0 why='' user_ticks=1
         record ok
-        sleep 10
+        nap 10
         continue ;;
     login) user_ticks=0 ;;
-    *) user_ticks=0; sleep 3; continue ;;
+    *) user_ticks=0; nap 3; continue ;;
     esac
 
     if [ -z "$last" ]; then   # each start and each lock begins afresh, and the half minute runs from here
         last=$(clock) checked=0 since=0 tried=0 touched=0 quiet=0
     fi
-    rule=$(read_rule) || { sleep 3; continue; }   # not read: again in the next round
+    rule=$(read_rule) || { nap 3; continue; }   # not read: again in the next round
     rule=$(put "$rule" | kind)
     [ "$rule" != bad ] || why=${why:-rule_damaged}
     if [ "$rule$checked" = ours0 ]; then
@@ -130,5 +144,5 @@ while :; do
     else
         say "$why: $out"
     fi
-    sleep 3
+    nap 3
 done

@@ -6,7 +6,7 @@
     <string>org.unixnu.opd-unlock-guard</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/sh</string>
+        <string>/bin/bash</string>
         <string>/private/var/ngpu/bin/opd-unlock-guard.sh</string>
     </array>
     <key>RunAtLoad</key>

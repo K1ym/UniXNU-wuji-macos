@@ -51,30 +51,39 @@ static volatile bool gWifiLink = false;
 
 namespace {
 
-// FNV-1a of /chosen/unique-chip-id (locally administered, unicast).
-// Falls back deterministically to 02:57:55:4a:49:01 ("WUJI") if absent or zero.
-void radioAddress(uint8_t m[6])
+extern "C" void wuji_wifi_derive_mac(const uint8_t *seed, size_t seed_len, uint8_t mac_out[6]);
+
+// Align en0 hardware address with WCN7860 firmware MAC:
+// 1. Prefer /chosen/mac-address-wifi0 (6 bytes, non-zero) published by wuji_wifi_stage2.
+// 2. Fallback to wuji_wifi_derive_mac() (salted "wuji-wcn7860-mac0" FNV-1a over unique-chip-id).
+bool radioAddress(uint8_t m[6])
 {
-	static const uint8_t kFallback[6] = { 0x02, 0x57, 0x55, 0x4a, 0x49, 0x01 };
+	uint8_t seed[32];
+	size_t seedLen = 0;
+	memset(seed, 0, sizeof(seed));
 	IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
-	OSData *id = chosen ? OSDynamicCast(OSData, chosen->getProperty("unique-chip-id")) : nullptr;
-	uint64_t seed = 0;
-	if (id && id->getLength() >= sizeof(seed)) {
-		memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+	if (chosen) {
+		OSData *dtMac = OSDynamicCast(OSData, chosen->getProperty("mac-address-wifi0"));
+		if (dtMac && dtMac->getLength() == 6U && dtMac->getBytesNoCopy()) {
+			uint8_t tmp[6];
+			memcpy(tmp, dtMac->getBytesNoCopy(), sizeof(tmp));
+			if ((tmp[0] | tmp[1] | tmp[2] | tmp[3] | tmp[4] | tmp[5]) != 0U) {
+				memcpy(m, tmp, sizeof(tmp));
+				OSSafeReleaseNULL(chosen);
+				return true;
+			}
+		}
+		OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
+		if (id && id->getLength() > 0U && id->getBytesNoCopy()) {
+			unsigned n = id->getLength();
+			if (n > sizeof(seed)) n = sizeof(seed);
+			memcpy(seed, id->getBytesNoCopy(), n);
+			seedLen = n;
+		}
+		OSSafeReleaseNULL(chosen);
 	}
-	OSSafeReleaseNULL(chosen);
-	if (!seed) {
-		memcpy(m, kFallback, sizeof(kFallback));
-		return;
-	}
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (unsigned i = 0; i < 8; ++i) {
-		h = (h ^ ((seed >> (8 * i)) & 0xff)) * 0x100000001b3ull;
-	}
-	for (unsigned i = 0; i < 6; ++i) {
-		m[i] = (uint8_t)(h >> (8 * i));
-	}
-	m[0] = (uint8_t)((m[0] & 0xfe) | 0x02);
+	wuji_wifi_derive_mac(seed, seedLen, m);
+	return false;
 }
 
 } // namespace
@@ -350,7 +359,7 @@ static WujiEthernet *volatile gController = nullptr;
 
 bool WujiEthernet::start(IOService *provider)
 {
-	radioAddress(address);
+	const bool macFromDt = radioAddress(address);
 	if (!IOEthernetController::start(provider)) {
 		return false;
 	}
@@ -376,8 +385,8 @@ bool WujiEthernet::start(IOService *provider)
 	interface->setProperty("NativeSandboxGrantProcess",
 	    "airportd,sharingd,wifivelocityd,wifip2pd,rapportd");
 	interface->registerService();
-	IOLog("wuji: eth: en0 started mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
-	    address[0], address[1], address[2], address[3], address[4], address[5]);
+	IOLog("wuji: en0: radioAddress=%02x:%02x:%02x:%02x:%02x:%02x (dt=%u)\r\n",
+	    address[0], address[1], address[2], address[3], address[4], address[5], macFromDt ? 1U : 0U);
 	return true;
 }
 

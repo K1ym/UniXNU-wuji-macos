@@ -24,6 +24,9 @@
 #include "wuji_dpu_direct_proto.h"
 
 extern "C" {
+#ifdef WUJI_MACOS
+extern bool console_mirror;
+#endif
 __attribute__((format(printf, 1, 2))) void wuji_boot_log(const char *fmt, ...);
 void adreno830_dcvs_vsync(void);
 uint64_t mach_continuous_time(void);
@@ -677,6 +680,18 @@ wuji_dpu_flip(uint32_t iova, uint32_t stride)
 	if (!gDpu.live || wuji_dpu_faulted()) return false;
 	writePipesAndFlush(iova, stride ? stride : gDpu.stride);
 	gDpu.flips++;
+	static volatile uint32_t sConsoleReleased = 0U;
+	if (__atomic_exchange_n(&sConsoleReleased, 1U, __ATOMIC_ACQ_REL) == 0U) {
+		uint32_t keepVcText = 0U;
+		(void)PE_parse_boot_argn("wuji-keep-vctext", &keepVcText, sizeof(keepVcText));
+		if (keepVcText == 0U) {
+#ifdef WUJI_MACOS
+			__atomic_store_n(&console_mirror, false, __ATOMIC_RELEASE);
+#endif
+			(void)PE_initialize_console(nullptr, kPEReleaseScreen);
+			wuji_boot_log("wuji-dpu: released vc-text console on first DIRECT flip (COM4 msgbuf active)\r\n");
+		}
+	}
 	if (!wuji_dpu_vsync_irq_active()) {
 		adreno830_dcvs_vsync();
 	}
