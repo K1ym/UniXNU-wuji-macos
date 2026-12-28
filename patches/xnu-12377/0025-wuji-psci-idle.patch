@@ -20,7 +20,7 @@ Subject: [PATCH] xnu-12377: SM8850 (canoe) PSCI 1.1 retention idle (C4/CL5/SS3, 
 + *   subsystem:
 + *     cluster-ss3:         param=0x0200c354, entry=2800us, exit=4400us, min_res=10150us (194880 ticks @ 19.2MHz)
 + *
-+ * Boot-arg wuji-psci-idle=<mask> (safe default = 9u: C4 on screen-off only, zero-latency WFI while screen-on):
++ * Boot-arg wuji-psci-idle=<mask> (safe default = 1u: C4 on mid cores 1-5 while screen-on, CPU0 + big cores 6-7 WFI):
 + *   bit 0 (0x1): C4 per-core retention (0x00000004)
 + *   bit 1 (0x2): CL5 cluster retention (0x01000054, enables PSCI OSI mode)
 + *   bit 2 (0x4): SS3 APSS subsystem sleep (0x0200c354, OSI + screen-off + UFS/DRV-2 idle + all 8 CPUs idle)
@@ -61,8 +61,8 @@ Subject: [PATCH] xnu-12377: SM8850 (canoe) PSCI 1.1 retention idle (C4/CL5/SS3, 
 +__attribute__((weak)) volatile uint64_t native_ufs_last_io_ticks = 0ULL;
 +__attribute__((weak)) volatile uint32_t sm8750_rpmh_drv2_owner = 0u;
 +
-+TUNABLE(uint32_t, wuji_psci_idle_boot_mode, "wuji-psci-idle", 9u);
-+uint32_t wuji_psci_idle_mode = 9u;
++TUNABLE(uint32_t, wuji_psci_idle_boot_mode, "wuji-psci-idle", 1u);
++uint32_t wuji_psci_idle_mode = 1u;
 +uint32_t wuji_psci_idle_ready = 0u;
 +uint32_t wuji_psci_idle_mask = 0u;
 +uint32_t wuji_psci_in_smc = 0u;

@@ -93,10 +93,21 @@ static_assert(sizeof(wuji_wifi_assoc_req) == 592U &&
 static_assert(sizeof(wuji_wifi_assoc_req27) == 656U &&
               __builtin_offsetof(wuji_wifi_assoc_req27, network) == 0x10U,
               "assoc_req 24A446 ABI");
+#if WUJI_WIFI_ETHERNET
+static_assert(sizeof(wuji_wifi_assoc_event27) == 548U &&
+              __builtin_offsetof(wuji_wifi_assoc_event27, result) == 0x214U &&
+              __builtin_offsetof(wuji_wifi_assoc_event27, has_result) == 0x218U &&
+              __builtin_offsetof(wuji_wifi_assoc_event27, join_addr) == 0x21CU,
+              "assoc_event 26C5035r ABI");
+static_assert(sizeof(wuji_wifi_bssid_changed_event) == 28U &&
+              __builtin_offsetof(wuji_wifi_bssid_changed_event, reason) == 0x18U,
+              "bssid_changed 26C5035r ABI");
+#else
 static_assert(sizeof(wuji_wifi_assoc_event27) == 540U &&
               __builtin_offsetof(wuji_wifi_assoc_event27, result) == 0x214U &&
               __builtin_offsetof(wuji_wifi_assoc_event27, has_result) == 0x218U,
               "assoc_event 24A446 ABI");
+#endif
 static_assert(sizeof(wuji_wifi_channels_list) == 4824U, "channels_list ABI");
 static_assert(sizeof(wuji_wifi_link_event) == 32U, "link_event ABI");
 static_assert(sizeof(wuji_wifi_rssi_bounds) == 16U &&
@@ -167,6 +178,10 @@ enum {
 	kExtPowerState       = 483,
 	kSetNoop484          = 484,
 	kSetNoop485          = 485,
+	kVirtualIfState      = 503,
+	kDeviceTypeInDhcpAllow = 552,
+	kProtocolCleanupComplete = 560,
+	kConnectionId        = 563,
 	kSetNoop566          = 566,
 };
 
@@ -220,6 +235,9 @@ wuji_wifi_air_state  gAir;
 uint64_t             gLinkUpMs = 0ULL;
 int8_t               gLastLinkUp = -1;
 thread_call_t        gCachedScanCall = nullptr;
+uint32_t             gVirtualIfState[5] = {};
+uint32_t             gConnectionId = 0U;
+uint32_t             gLastCleanedConnectionId = 0U;
 
 /* Batched RX mbuf chain + spare pool */
 mbuf_t   gRxHead = nullptr;
@@ -243,7 +261,7 @@ uint32_t gRssiBoundsHits = 0U;
 uint32_t gBpfInTaps = 0U;
 wuji_wifi_pkt_stats gPktsIn{};
 wuji_wifi_pkt_stats gPktsOut{};
-uint32_t gLoggedMask[8];
+uint32_t gLoggedMask[20];
 
 /* Forward declaration for IO80211APIUserClient registry */
 #if !WUJI_WIFI_ETHERNET
@@ -359,7 +377,13 @@ void postLinkDown(bool involuntary, int reason) {
 	ev.reason      = static_cast<uint32_t>(reason);
 	postEvent(kEvLinkChanged, &ev, sizeof(ev));
 	postEvent(kEvSsidChanged, nullptr, 0U);
+#if WUJI_WIFI_ETHERNET
+	wuji_wifi_bssid_changed_event bev{};
+	bev.reason = WUJI_WIFI_BSSID_CHG_LINK_DOWN;
+	postEvent(kEvBssidChanged, &bev, sizeof(bev));
+#else
 	postEvent(kEvBssidChanged, nullptr, 0U);
+#endif
 }
 
 void postAssocResult() {
@@ -370,6 +394,9 @@ void postAssocResult() {
 		nw_wifi_status cur{};
 		nw_wifi_status_get(&cur);
 		memcpy(ev.attempts[0], cur.bssid, 6U);
+#if WUJI_WIFI_ETHERNET
+		memcpy(ev.join_addr, cur.bssid, 6U);
+#endif
 		postEvent(kEvAssocDone, &ev, sizeof(ev));
 	} else {
 		postEvent(kEvAssocDone, nullptr, 0U);
@@ -497,8 +524,16 @@ void onConnectDone(int result) {
 	postLink(linkUp);
 	if (pending) postAssocResult();
 	if (linkUp && (linkChanged || pending)) {
+		gConnectionId++;
+		if (gConnectionId == 0U) gConnectionId = 1U;
 		postEvent(kEvSsidChanged, nullptr, 0U);
+#if WUJI_WIFI_ETHERNET
+		wuji_wifi_bssid_changed_event bev{};
+		bev.reason = WUJI_WIFI_BSSID_CHG_LINK_UP_JOIN;
+		postEvent(kEvBssidChanged, &bev, sizeof(bev));
+#else
 		postEvent(kEvBssidChanged, nullptr, 0U);
+#endif
 		wuji_wifi_link_event lev{};
 		lev.down  = 0U;
 		lev.rssi  = snap.signal_dbm;
@@ -1170,6 +1205,19 @@ int handleApple80211(bool isSet, wuji_apple80211req &rq) {
 		case kAbortScan:
 			cancelPendingScan(true);
 			return 0;
+		case kVirtualIfState:
+			if (rq.req_len != sizeof(gVirtualIfState) || rq.req_data == 0ULL) return EINVAL;
+			return copyIn(rq, gVirtualIfState, sizeof(gVirtualIfState));
+		case kProtocolCleanupComplete: {
+			uint32_t id = 0U;
+			if (rq.req_len >= sizeof(id) && rq.req_data != 0ULL) {
+				if (copyIn(rq, &id, sizeof(id)) != 0) return EFAULT;
+			} else {
+				id = static_cast<uint32_t>(rq.req_val);
+			}
+			gLastCleanedConnectionId = id;
+			return 0;
+		}
 		case kHeartbeat:
 		case kSetNoop482:
 		case kExtPowerState:
@@ -1357,6 +1405,18 @@ int handleApple80211(bool isSet, wuji_apple80211req &rq) {
 		}
 		return ENOENT;
 	}
+	case kVirtualIfState:
+		return copyOut(rq, gVirtualIfState, sizeof(gVirtualIfState));
+	case kDeviceTypeInDhcpAllow: {
+		if (rq.req_len == 0U || rq.req_data == 0ULL) { rq.req_val = 0; return 0; }
+		const uint32_t allow = 0U;
+		return copyOut(rq, &allow, sizeof(allow));
+	}
+	case kConnectionId: {
+		const uint32_t id = (st.state == NW_STA_UP) ? gConnectionId : 0U;
+		if (rq.req_len == 0U || rq.req_data == 0ULL) { rq.req_val = static_cast<int32_t>(id); return 0; }
+		return copyOut(rq, &id, sizeof(id));
+	}
 	default:
 		return EOPNOTSUPP;
 	}
@@ -1370,8 +1430,11 @@ errno_t ifIoctl(ifnet_t ifp, unsigned long cmd, void *data) {
 		if (ifp != kKernelRequest) rq->req_kernel = 0U;
 		int e = handleApple80211(cmd == WUJI_SIOCSA80211, *rq);
 		int t = rq->req_type;
-		if (t >= 0 && t < 256 && !(gLoggedMask[t / 32] & (1U << (t % 32)))) {
-			gLoggedMask[t / 32] |= (1U << (t % 32));
+		const bool first = (t >= 0 && t < 640 && !(gLoggedMask[t / 32] & (1U << (t % 32))));
+		if (first) gLoggedMask[t / 32] |= (1U << (t % 32));
+		const bool joinDiag = (t == kAssociate || t == kAssociateResult || t == kDisassociate) &&
+		                      (e != 0 || t == kAssociate);
+		if (first || joinDiag) {
 			netLog(6, "%s type=%d %c len=%u -> %d",
 			       ifp == kKernelRequest ? "uc" : "ioctl", t,
 			       cmd == WUJI_SIOCSA80211 ? 'S' : 'G', rq->req_len, e);

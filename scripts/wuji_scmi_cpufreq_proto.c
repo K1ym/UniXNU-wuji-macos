@@ -350,8 +350,18 @@ wuji_cpufreq_gov_init(struct wuji_cpufreq_gov *g, uint32_t mode,
 	for (uint32_t d = 0U; d < num_domains; d++) {
 		uint32_t cnt = domains[d].opp_count;
 		g->max_idx[d] = (cnt > 0U) ? (cnt - 1U) : 0U;
-		/* fix26: Screen-ON idle floor lowered to OPP 0 (~400-600 MHz) for skin-comfort thermals and battery. */
-		g->min_idx[d] = 0U;
+		/* Keep mid cluster (d0) idle floor at OPP 0 for thermals; lift Prime cluster (d1)
+		 * screen-ON floor to ~1400 MHz so wake/drag never stalls at 768 MHz (screen-off still uses 0). */
+		if (d == 1U && cnt > 0U) {
+			uint32_t flr = 0U;
+			for (uint32_t oi = 0U; oi <= g->max_idx[d]; oi++) {
+				if (domains[d].opp_mhz[oi] >= 1400U) { flr = oi; break; }
+				flr = oi;
+			}
+			g->min_idx[d] = flr;
+		} else {
+			g->min_idx[d] = 0U;
+		}
 		g->cur_idx[d] = domains[d].cur_idx;
 		if (g->cur_idx[d] > g->max_idx[d]) g->cur_idx[d] = g->max_idx[d];
 	}

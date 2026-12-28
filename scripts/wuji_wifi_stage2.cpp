@@ -1125,7 +1125,13 @@ int wuji_wifi_stage2_start(unsigned mode, const struct wuji_wifi_pcie_handoff *h
 	ensureLocks();
 	IOLockLock(gS2.lock);
 	if (__atomic_load_n(&gS2.running, __ATOMIC_ACQUIRE)) {
+		const unsigned curMode = gS2.mode;
 		IOLockUnlock(gS2.lock);
+		if (curMode != mode) {
+			wuji_boot_log("wuji: wifi: already running m=%u (run wifi 0 first to switch to m=%u)\r\n",
+			              curMode, mode);
+			return -EALREADY;
+		}
 		return 0;
 	}
 

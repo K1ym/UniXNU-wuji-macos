@@ -14,6 +14,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifndef WUJI_WIFI_ETHERNET
+#define WUJI_WIFI_ETHERNET 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -188,13 +192,25 @@ struct wuji_wifi_assoc_req27 {
 	uint8_t                       rest[0x290U - 0x8CU];
 };
 
-/* iPadOS 27.0.1 (24A446) 540-byte KEV_IEEE80211_CLASS association completion event */
+/* macOS 27.3 (26C5035r) 548-byte / iPadOS 27.0.1 (24A446) 540-byte KEV_IEEE80211_CLASS association event */
 struct wuji_wifi_assoc_event27 {
 	uint8_t  attempts[10][52];
 	uint32_t reserved[2];
 	uint32_t reason;
 	uint32_t result;
 	uint32_t has_result;
+#if WUJI_WIFI_ETHERNET
+	uint8_t  join_addr[6];
+	uint8_t  join_pad[2];
+#endif
+};
+
+/* macOS 27.3 (26C5035r) APPLE80211_M_BSSID_CHANGED (28 bytes): CoreWiFi validates length == 28. */
+#define WUJI_WIFI_BSSID_CHG_LINK_DOWN    2U
+#define WUJI_WIFI_BSSID_CHG_LINK_UP_JOIN 3U
+struct wuji_wifi_bssid_changed_event {
+	uint32_t reserved[6];
+	uint32_t reason;
 };
 
 struct wuji_wifi_link_event {

@@ -958,6 +958,16 @@ size_t geniRxCb(void *ctx, const uint8_t *bytes, size_t n) {
 		}
 		return n;
 	}
+	{
+		static uint32_t sRawRxLog = 0U;
+		if (st->ready && !st->stage1Only && st->hciLogSession >= 1U && st->hciLogSession <= 2U && sRawRxLog < 6U) {
+			uint32_t idx = ++sRawRxLog;
+			uint8_t b[8] = {};
+			for (size_t k = 0U; k < n && k < 8U; ++k) b[k] = bytes[k];
+			IOLog("wuji: bt: raw-rx #%u n=%zu [%02x %02x %02x %02x %02x %02x %02x %02x]\r\n",
+			      idx, n, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+		}
+	}
 	st->rxSequence += n;
 	size_t taken = st->core ? qbt_receive(st->core, bytes, n) : n;
 	if (taken > 0U) {
@@ -1049,6 +1059,16 @@ size_t coreUartWriteCb(void *ctx, const uint8_t *p, size_t n) {
 	if (wuji_bt_should_suppress_ibs_sleep(st->ibsKeepAwake, st->ready && !st->stage1Only && st->powered, p, n)) {
 		st->ibsSleepSuppressed++;
 		return 1U;
+	}
+	{
+		static uint32_t sRawTxLog = 0U;
+		if (st->ready && !st->stage1Only && st->hciLogSession >= 1U && st->hciLogSession <= 2U && sRawTxLog < 6U && p && n > 0U) {
+			uint32_t idx = ++sRawTxLog;
+			uint8_t b[8] = {};
+			for (size_t k = 0U; k < n && k < 8U; ++k) b[k] = p[k];
+			IOLog("wuji: bt: raw-tx #%u n=%zu [%02x %02x %02x %02x %02x %02x %02x %02x]\r\n",
+			      idx, n, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+		}
 	}
 	return qbt_geni_write(&st->geni, p, n);
 }

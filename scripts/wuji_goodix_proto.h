@@ -93,15 +93,15 @@ struct wuji_goodix_version {
 /* r41 THP4 calibration & anti-ghost constants (tuned to 101 KB COM4 live data: idle_maxd=22..42, finger pkd=474) */
 #define WUJI_THP_WARMUP_SKIP      64U
 #define WUJI_THP_BASE_AVG_FRAMES  32U
-#define WUJI_THP_PRESS_PEAK          175   /* 2-frame confirm band: 175..189 */
-#define WUJI_THP_RELEASE_PEAK        115   /* clean hysteresis exit threshold */
-#define WUJI_THP_INSTANT_PEAK        190   /* 1-frame instant confirm threshold */
-#define WUJI_THP_PRESS_SUM3X3        270
-#define WUJI_THP_RELEASE_SUM3X3      170
+#define WUJI_THP_PRESS_PEAK          215   /* 2-frame confirm band: 215..244 */
+#define WUJI_THP_RELEASE_PEAK        135   /* clean hysteresis exit threshold */
+#define WUJI_THP_INSTANT_PEAK        245   /* 1-frame instant confirm threshold */
+#define WUJI_THP_PRESS_SUM3X3        340
+#define WUJI_THP_RELEASE_SUM3X3      210
 #define WUJI_THP_CONFIRM_FRAMES      2U    /* frames required for peak in press..instant-1 */
 #define WUJI_THP_BEZEL_MARGIN        2U    /* outer 2 cells: r<=1, r>=rows-2, c<=1, c>=cols-2 */
-#define WUJI_THP_BEZEL_PRESS_PEAK    240
-#define WUJI_THP_BEZEL_PRESS_SUM3X3  380
+#define WUJI_THP_BEZEL_PRESS_PEAK    280
+#define WUJI_THP_BEZEL_PRESS_SUM3X3  450
 #define WUJI_THP_BEZEL_MAX_POS_CELLS 16U   /* max connected-component cells for new bezel touch */
 #define WUJI_THP_PALM_HALO_MAX       4U    /* ring of recent palm halos */
 #define WUJI_THP_PALM_HALO_TTL_MS    150U  /* suppress detached rim side-lobes for 150 ms */

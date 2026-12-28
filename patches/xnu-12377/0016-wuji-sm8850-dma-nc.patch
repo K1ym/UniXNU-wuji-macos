@@ -3,8 +3,10 @@ Subject: Map SM8850 low-DDR DMA carveouts as Normal Non-Cacheable (xnu-12377)
 Maps cmd-db/SMEM (0x81c60000..0x81f00000), ADSP DTB+image (0xa1380000..0xa5a00000),
 WCN7860 Wi-Fi DMA (0xb0000000..0xb8000000), and AudioReach DMA (0xd0000000..0xd0100000)
 as CACHE_ATTRINDX_WRITECOMB (Normal-NC) in both pmap_map_bd_with_options() and
-wimg_to_pte(VM_WIMG_WCOMB), and treats adopted outside-window pages (pa_valid) as
-Normal in VM_WIMG_RT and VM_WIMG_WCOMB. Leaves VM_WIMG_IO untouched.
+wimg_to_pte(VM_WIMG_WCOMB), treats adopted outside-window pages (pa_valid) as Normal
+in VM_WIMG_RT and VM_WIMG_WCOMB, and restores VM_WIMG_IO Device-GRE handling for
+adopted outside-window pages and the four SM8850 low-DDR carveouts (fixes quiet
+non-vc-text boot hang after fsck[2] while keeping WCN7860 Wi-Fi DMA Normal-NC).
 
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 --- a/osfmk/arm/pmap/pmap.c
@@ -23,7 +25,21 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS
-@@ -6050,7 +6055,8 @@
+@@ -6035,7 +6040,12 @@
+ 		// AP, while preserving the security benefits of using device
+ 		// mapping against side-channel attacks. On pre-H14 platforms,
+ 		// the accesses will still be strongly ordered.
+-		if (is_dram_addr(pa)) {
++		/* SM8850 low-DDR carveouts outside gDramBase (cmd-db/SMEM, ADSP, Wi-Fi DMA, AudioReach DMA) and adopted pages use Device-GRE, not Device-nGnRnE. */
++		if (is_dram_addr(pa) || pa_valid(pa) ||
++		    (pa >= 0x81c60000ULL && pa < 0x81f00000ULL) ||
++		    (pa >= 0xa1380000ULL && pa < 0xa5a00000ULL) ||
++		    (pa >= 0xb0000000ULL && pa < 0xb8000000ULL) ||
++		    (pa >= 0xd0000000ULL && pa < 0xd0100000ULL)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		} else {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DISABLE);
+@@ -6050,7 +6060,8 @@
  		pte |= ARM_PTE_NX | ARM_PTE_PNX;
  		break;
  	case VM_WIMG_RT:
@@ -33,7 +49,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_RT);
  		} else {
  #if HAS_FEAT_XS
-@@ -6090,7 +6096,12 @@
+@@ -6090,7 +6101,12 @@
  		pte |= ARM_PTE_NX | ARM_PTE_PNX;
  		break;
  	case VM_WIMG_WCOMB:

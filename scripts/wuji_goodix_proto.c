@@ -1086,6 +1086,17 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 	int32_t neighbor_min = press_peak / 4;
 	if (neighbor_min < 20) neighbor_min = 20;
 	int32_t noise_floor  = (t->noise_floor >= 16) ? t->noise_floor : 16;
+	if (noise_floor > 24 && t->press_peak_cfg == 0) {
+		int32_t p_boost = (noise_floor - 24) * 3;
+		if (p_boost > 60) p_boost = 60;
+		int32_t r_boost = (noise_floor - 24) * 2;
+		if (r_boost > 35) r_boost = 35;
+		press_peak   += p_boost;
+		release_peak += r_boost;
+		if (release_peak >= press_peak - 20) release_peak = press_peak - 20;
+		press_sum    += (p_boost * 159) / 100;
+		release_sum  += (r_boost * 163) / 100;
+	}
 	t->last_press_peak   = (int16_t)press_peak;
 	t->last_release_peak = (int16_t)release_peak;
 
