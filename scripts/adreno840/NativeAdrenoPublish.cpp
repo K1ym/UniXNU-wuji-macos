@@ -1515,6 +1515,12 @@ IOReturn AGXDeviceUserClient::handleGlSurfaceMethod(uint32_t selector,IOExternal
         }
         IOLockUnlock(gGlSurfaceLock);
         for(unsigned i=0;i<2;++i)if(drop[i])drop[i]->release();
+        return kIOReturnSuccess;
+    }
+    default:
+        return kIOReturnUnsupported;
+    }
+}
 
 extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
     OSDictionary *properties,IOUserClient **handler,unsigned limit)
