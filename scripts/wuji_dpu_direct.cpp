@@ -749,7 +749,12 @@ wuji_dpu_vsync_irq_start(void (*cb)(void *), void *ctx, uint32_t mode)
 	}
 
 	uint64_t freq = 0ULL;
-	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+	uint32_t tbHz = 0U;
+	if (PE_parse_boot_argn("timebase-hz", &tbHz, sizeof(tbHz)) && tbHz >= 1000000U) {
+		freq = (uint64_t)tbHz;
+	} else {
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+	}
 	if (freq == 0ULL) {
 		freq = 19200000ULL;
 	}

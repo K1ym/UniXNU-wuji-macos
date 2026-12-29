@@ -170,7 +170,7 @@ Subject: [PATCH] xnu-12377: SM8850 (canoe) PSCI 1.1 retention idle (C4/CL5/SS3, 
 +	const bool scr_off = wuji_psci_screen_is_off();
 +	const uint32_t bit = 1u << cpu;
 +	const uint32_t cl_mask = (cpu < 6u) ? 0x3fu : 0xc0u; /* canoe_v2.dts: cluster0=0..5, cluster1=6..7 */
-+	const uint64_t min_c4 = (cpu < 6u) ? 10752ULL : 13172ULL; /* 560us / 686us @ 19.2MHz */
++	const uint64_t min_c4 = (cpu < 6u) ? 24000ULL : 28800ULL; /* 1000us / 1200us @ 24MHz */
 +	const uint32_t mask = __atomic_or_fetch(&wuji_psci_idle_mask, bit, __ATOMIC_ACQ_REL);
 +	uint32_t state = 0u;
 +	/* Keep CPU 0 out of C4/CL5 (interrupt/scheduler core); keep big cores 6-7 in WFI while screen ON. */

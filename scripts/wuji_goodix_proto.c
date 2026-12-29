@@ -1664,12 +1664,12 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 		for (size_t i = 0; i < n; i++) {
 			int32_t net = t->net_scratch[i];
 			bool did_idle_ema = false;
-			if (ema_allowed && net <= 16 && thp_i32_abs(net) < WUJI_THP_IDLE_CELL_MAX) {
-				/* Slow per-cell thermal baseline EMA (1/64 Q6) with negative-cap clamp. */
+			if (ema_allowed && !any_slot_active && thp_i32_abs(net) < WUJI_THP_IDLE_SYM_MAX) {
+				/* Symmetric per-cell thermal baseline EMA (1/64 Q6): zero DC ratchet under AC/charger ripple. */
 				int32_t b_cur = t->baseline[i];
 				int32_t delta = (int32_t)grid[i] - b_cur;
 				if (delta < -8) delta = -8;
-				if (delta > 32) delta = 32;
+				if (delta > 8)  delta = 8;
 				int32_t q6 = t->base_q6[i] + delta;
 				t->base_q6[i] = q6;
 				int32_t b = (q6 >= 0) ? ((q6 + 32) >> 6) : ((q6 - 32) >> 6);
@@ -1678,16 +1678,22 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 				t->baseline[i] = (int16_t)b;
 				did_idle_ema = true;
 			}
-			/* Stationary localized thermal hotspot absorption:
-			 * When no slot is active and a cell stays in (0, 260) with |raw - prev_raw| < 18
-			 * for >= 180 consecutive frames (~1.5s at 120 Hz), absorb it slowly via 1/64 EMA
-			 * every 8 frames so SoC heat tracks out without affecting real fingers. */
+			/* Stationary localized drift / hotspot healing:
+			 * When no slot is active and a cell stays in (0, 260), tolerate charger frame-to-frame
+			 * ripple (< 48) and decay rather than zeroing stat_cnt on isolated spikes. Once held
+			 * >= 90 frames (~0.75s at 120 Hz), pull baseline downward toward raw every 4 frames. */
 			if (!any_slot_active && t->has_prev_raw != 0U &&
-			    net > 0 && net < WUJI_THP_STAT_HOT_MAX_NET &&
-			    thp_i32_abs((int32_t)grid[i] - (int32_t)t->prev_raw[i]) < WUJI_THP_STAT_HOT_DELTA_MAX) {
-				if (t->stat_cnt[i] < 255U) t->stat_cnt[i]++;
+			    net > 0 && net < WUJI_THP_STAT_HOT_MAX_NET) {
+				if (thp_i32_abs((int32_t)grid[i] - (int32_t)t->prev_raw[i]) < WUJI_THP_STAT_HOT_DELTA_MAX) {
+					if (t->stat_cnt[i] < 255U) t->stat_cnt[i]++;
+				} else {
+					t->stat_cnt[i] = (t->stat_cnt[i] > 2U) ? (uint8_t)(t->stat_cnt[i] - 2U) : 0U;
+				}
 				if (!did_idle_ema && hot_ema_tick && t->stat_cnt[i] >= WUJI_THP_STAT_HOT_FRAMES) {
-					int32_t q6 = t->base_q6[i] - net;
+					int32_t step = (net > 32) ? 32 : net;
+					int32_t target_q6 = (int32_t)grid[i] << 6;
+					int32_t q6 = t->base_q6[i] - step;
+					if (q6 < target_q6) q6 = target_q6;
 					t->base_q6[i] = q6;
 					int32_t b = (q6 >= 0) ? ((q6 + 32) >> 6) : ((q6 - 32) >> 6);
 					if (b > 32767) b = 32767;
@@ -1700,7 +1706,20 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 		}
 	}
 	if (out_cnt > 0U) {
-		for (size_t i = 0; i < n; i++) t->stat_cnt[i] = 0U;
+		/* Clear hotspot counters only within +-3 cells of each active finger so tapping center
+		 * never aborts localized edge-row charging drift recovery. */
+		for (uint8_t s = 0; s < WUJI_TOUCH_MAX_CONTACTS; s++) {
+			if (t->slots[s].state == 0U) continue;
+			int cr = (int)(t->slots[s].r_q >> 8);
+			int cc = (int)(t->slots[s].c_q >> 8);
+			for (int dr = -3; dr <= 3; dr++) {
+				for (int dc = -3; dc <= 3; dc++) {
+					int nr = cr + dr, nc = cc + dc;
+					if (nr < 0 || nr >= (int)t->rows || nc < 0 || nc >= (int)t->cols) continue;
+					t->stat_cnt[(size_t)nr * t->cols + (size_t)nc] = 0U;
+				}
+			}
+		}
 	}
 	for (size_t i = 0; i < n; i++) t->prev_raw[i] = grid[i];
 	t->has_prev_raw = 1U;

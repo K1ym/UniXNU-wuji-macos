@@ -107,10 +107,11 @@ struct wuji_goodix_version {
 #define WUJI_THP_PALM_HALO_TTL_MS    150U  /* suppress detached rim side-lobes for 150 ms */
 #define WUJI_THP_PALM_HALO_RADIUS_Q8 1152  /* 4.5 cells in Q8 */
 #define WUJI_THP_STAT_HOT_MAX_NET    260   /* max net diff eligible for stationary hotspot EMA */
-#define WUJI_THP_STAT_HOT_DELTA_MAX  18    /* max |raw - prev_raw| for stationary cell */
-#define WUJI_THP_STAT_HOT_FRAMES     180U  /* ~1.5s at 120 Hz before hotspot absorption */
-#define WUJI_THP_STAT_HOT_EMA_DIV    8U    /* apply 1/64 EMA every 8 frames (power of 2) */
+#define WUJI_THP_STAT_HOT_DELTA_MAX  64    /* max |raw - prev_raw| for stationary cell (tolerates charger ripple) */
+#define WUJI_THP_STAT_HOT_FRAMES     90U   /* ~0.75s at 120 Hz before hotspot absorption */
+#define WUJI_THP_STAT_HOT_EMA_DIV    4U    /* apply EMA every 4 frames (power of 2) */
 #define WUJI_THP_STAT_MATCH_Q8       358   /* 1.40 cells (~82 px) stationary match radius */
+#define WUJI_THP_IDLE_SYM_MAX        48    /* symmetric per-cell idle baseline EMA window */
 #define WUJI_THP_IDLE_CELL_MAX       95    /* per-cell idle baseline update gate */
 #define WUJI_THP_IDLE_EMA_MIN_MS     400U  /* wait >400 ms after last touch before thermal EMA */
 #define WUJI_THP_REBAL_COOLDOWN_MS   2000U /* block abrupt mid-use full rebal near touches */
