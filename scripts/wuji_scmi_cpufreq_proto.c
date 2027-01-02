@@ -401,7 +401,7 @@ wuji_cpufreq_gov_step_ex(struct wuji_cpufreq_gov *g,
 	if (touch_events != g->last_touch_ev) {
 		g->last_touch_ev = touch_events;
 		if (!screen_off) {
-			g->touch_hold_until_ms = now_ms + 400ULL;
+			g->touch_hold_until_ms = now_ms + 1200ULL;
 			g->boost_count++;
 		}
 	}

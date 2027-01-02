@@ -113,6 +113,50 @@ jobs:
           ref: ${{ inputs.unixnu_rev }}
           path: UniXNU
 
+      - name: "Apply UniXNU PR #486 (ObjC++ companion .cpp files in NativeMetal plugin)"
+        if: contains(inputs.steps, 'payload')
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("UniXNU/scripts/build-native-metal-plugin.py")
+          txt = p.read_text()
+          if "objc_cpp_files = sorted(objc_dir.glob('*.cpp'))" in txt:
+              print("PR #486 already present in build-native-metal-plugin.py")
+              raise SystemExit(0)
+
+          edits = [
+              (
+                  "    mm_files = sorted(objc_dir.glob('*.mm')) if objc_dir.is_dir() else []\n",
+                  "    mm_files = sorted(objc_dir.glob('*.mm')) if objc_dir.is_dir() else []\n"
+                  "    objc_cpp_files = sorted(objc_dir.glob('*.cpp')) if objc_dir.is_dir() else []\n",
+              ),
+              (
+                  "    # 4. Link arm64e MH_BUNDLE\n",
+                  "    objc_cpp_objs = []\n"
+                  "    for src in objc_cpp_files:\n"
+                  "        obj = obj_dir / f'objc_{src.stem}.o'\n"
+                  "        run([tools['clang++'], *cxx_flags, '-std=c++20', '-Wall', '-Wextra', '-Werror',\n"
+                  "             '-I', schema_inc, '-I', objc_dir,\n"
+                  "             *(['-I', air_dir / 'include'] if (air_dir / 'include').is_dir() else []),\n"
+                  "             '-c', src, '-o', obj])\n"
+                  "        objc_cpp_objs.append(obj)\n"
+                  "\n"
+                  "    # 4. Link arm64e MH_BUNDLE\n",
+              ),
+              (
+                  "        pac_obj, rust_lib_pac, pm4_lib,\n",
+                  "        *objc_cpp_objs, pac_obj, rust_lib_pac, pm4_lib,\n",
+              ),
+          ]
+          for old, new in edits:
+              cnt = txt.count(old)
+              assert cnt == 1, f"PR #486 patch anchor mismatch (count={cnt}): {old!r}"
+              txt = txt.replace(old, new, 1)
+          p.write_text(txt)
+          print("Applied PR #486 (d6b36e3a) to", p)
+          PY
+
       - name: Init required UniXNU submodules
         working-directory: UniXNU
         run: |
