@@ -850,7 +850,8 @@ extern "C" {
     IOReturn qcom_dsi_backlight_set_nits(int32_t) { return kIOReturnUnsupported; }
     IOReturn sheng_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
     void sheng_display_standby_notify(bool) {}
-    void sheng_display_standby_wait_awake(void) {}
+    bool sheng_display_standby_mmio_ready(void) { return true; }
+    bool sheng_display_standby_wait_awake(void) { return true; }
     int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
     void sheng_dpu_vblank_arm(bool) {}
     uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
