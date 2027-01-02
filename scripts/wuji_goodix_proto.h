@@ -122,6 +122,8 @@ struct wuji_goodix_version {
 #define WUJI_THP_REBAL_JUMP_CELL     200   /* >25% of cells with |net| > 200 (only when idle >2s) */
 #define WUJI_THP_REBAL_FINGERS       5U    /* >=5 simultaneous contacts for >=15 frames triggers recal */
 #define WUJI_THP_REBAL_STREAK        15U
+#define WUJI_THP_FLOOD_CONTACTS      7U    /* >=7 simultaneous raw/filtered contacts -> charger CM flood */
+#define WUJI_THP_FLOOD_COOL_MS       120U  /* ms to suppress frames after a flood burst */
 #define WUJI_THP_PALM_MAX_CELLS      28U   /* connected component >28 cells filtered as palm */
 #define WUJI_THP_STUCK_FRAMES        1200U /* >10s stationary <15px auto-lifts & locally re-converges */
 #define WUJI_THP_IDLE_DRIFT_MAX      120
@@ -242,6 +244,9 @@ struct wuji_thp_tracker {
 	uint32_t glitch_drops;
 	uint32_t rebal_count;
 	uint32_t palm_drops;
+	uint32_t flood_cool_until_ms;
+	uint8_t  flood_cool_active;
+	uint32_t flood_drops;
 	struct wuji_thp_palm_halo palm_halos[WUJI_THP_PALM_HALO_MAX];
 	uint8_t  palm_halo_wr;
 	uint8_t  has_prev_raw;

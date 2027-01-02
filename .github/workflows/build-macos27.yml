@@ -21,7 +21,7 @@ on:
         type: string
       unixnu_rev:
         description: "UniXNU/UniXNU commit or branch"
-        default: "e1a0c0b156918aa36bced47c40e4042273058d7a"
+        default: "871d478b4ea4d1e1475d879aec83e1349c0d0750"
         type: string
       nativemetal_rev:
         description: "K1ym/NativeMetal-wuji branch or commit SHA"
@@ -113,49 +113,93 @@ jobs:
           ref: ${{ inputs.unixnu_rev }}
           path: UniXNU
 
-      - name: "Apply UniXNU PR #486 (ObjC++ companion .cpp files in NativeMetal plugin)"
-        if: contains(inputs.steps, 'payload')
+      - name: "Apply UniXNU PR #478 (appstore-fp-compat allowlist)"
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          p = Path("UniXNU/scripts/build-native-metal-plugin.py")
+          p = Path("UniXNU/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch")
           txt = p.read_text()
-          if "objc_cpp_files = sorted(objc_dir.glob('*.cpp'))" in txt:
-              print("PR #486 already present in build-native-metal-plugin.py")
+          if "appstore-fp-compat" in txt:
+              print("PR #478 already present in", p)
               raise SystemExit(0)
 
           edits = [
               (
-                  "    mm_files = sorted(objc_dir.glob('*.mm')) if objc_dir.is_dir() else []\n",
-                  "    mm_files = sorted(objc_dir.glob('*.mm')) if objc_dir.is_dir() else []\n"
-                  "    objc_cpp_files = sorted(objc_dir.glob('*.cpp')) if objc_dir.is_dir() else []\n",
+                  "  - airdrop-compat=1 (default; 0 disables):\n"
+                  "    /usr/libexec/rapportd (com.apple.rapportd) -> /usr/lib/libunixnu_airdrop_compat.dylib\n",
+                  "  - airdrop-compat=1 (default; 0 disables):\n"
+                  "    /usr/libexec/rapportd (com.apple.rapportd) -> /usr/lib/libunixnu_airdrop_compat.dylib\n"
+                  "  - appstore-fp-compat=1 (default; 0 disables):\n"
+                  "    /System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstoreagent\n"
+                  "    (com.apple.appstoreagent) -> /usr/lib/libunixnu_appstore_fp_compat.dylib\n",
               ),
               (
-                  "    # 4. Link arm64e MH_BUNDLE\n",
-                  "    objc_cpp_objs = []\n"
-                  "    for src in objc_cpp_files:\n"
-                  "        obj = obj_dir / f'objc_{src.stem}.o'\n"
-                  "        run([tools['clang++'], *cxx_flags, '-std=c++20', '-Wall', '-Wextra', '-Werror',\n"
-                  "             '-I', schema_inc, '-I', objc_dir,\n"
-                  "             *(['-I', air_dir / 'include'] if (air_dir / 'include').is_dir() else []),\n"
-                  "             '-c', src, '-o', obj])\n"
-                  "        objc_cpp_objs.append(obj)\n"
-                  "\n"
-                  "    # 4. Link arm64e MH_BUNDLE\n",
+                  "@@ -6898,5 +6898,130 @@ exec_extract_strings(struct image_params *imgp)\n",
+                  "@@ -6898,5 +6898,136 @@ exec_extract_strings(struct image_params *imgp)\n",
               ),
               (
-                  "        pac_obj, rust_lib_pac, pm4_lib,\n",
-                  "        *objc_cpp_objs, pac_obj, rust_lib_pac, pm4_lib,\n",
+                  "+\t\tstatic const char kAirdropInsert[] __attribute__((section(\"__DATA_CONST,__const\"))) =\n"
+                  "+\t\t    \"DYLD_INSERT_LIBRARIES=/usr/lib/libunixnu_airdrop_compat.dylib\";\n",
+                  "+\t\tstatic const char kAirdropInsert[] __attribute__((section(\"__DATA_CONST,__const\"))) =\n"
+                  "+\t\t    \"DYLD_INSERT_LIBRARIES=/usr/lib/libunixnu_airdrop_compat.dylib\";\n"
+                  "+\t\tstatic const char kAppStoreFpArg[] __attribute__((section(\"__DATA_CONST,__const\"))) = \"appstore-fp-compat\";\n"
+                  "+\t\tstatic const char kAppStoreFpPath[] __attribute__((section(\"__DATA_CONST,__const\"))) =\n"
+                  "+\t\t    \"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstoreagent\";\n"
+                  "+\t\tstatic const char kAppStoreFpInsert[] __attribute__((section(\"__DATA_CONST,__const\"))) =\n"
+                  "+\t\t    \"DYLD_INSERT_LIBRARIES=/usr/lib/libunixnu_appstore_fp_compat.dylib\";\n",
+              ),
+              (
+                  "+\t\t\t{ kAirdropArg, kAirdropPath, kAirdropInsert },\n"
+                  "+\t\t};\n"
+                  "+\t\tstatic int compat_enabled[3] = { -1, -1, -1 };\n",
+                  "+\t\t\t{ kAirdropArg, kAirdropPath, kAirdropInsert },\n"
+                  "+\t\t\t{ kAppStoreFpArg, kAppStoreFpPath, kAppStoreFpInsert },\n"
+                  "+\t\t};\n"
+                  "+\t\tstatic int compat_enabled[4] = { -1, -1, -1, -1 };\n",
+              ),
+              (
+                  "@@ -1614,5 +1616,95 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)\n",
+                  "@@ -1614,5 +1616,98 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)\n",
+              ),
+              (
+                  "+\t\tstatic const char kAirdropId[] __attribute__((section(\"__DATA_CONST,__const\"))) = \"com.apple.rapportd\";\n",
+                  "+\t\tstatic const char kAirdropId[] __attribute__((section(\"__DATA_CONST,__const\"))) = \"com.apple.rapportd\";\n"
+                  "+\t\tstatic const char kAppStoreFpArg[] __attribute__((section(\"__DATA_CONST,__const\"))) = \"appstore-fp-compat\";\n"
+                  "+\t\tstatic const char kAppStoreFpId[] __attribute__((section(\"__DATA_CONST,__const\"))) = \"com.apple.appstoreagent\";\n",
+              ),
+              (
+                  "+\t\t\t{ kAirdropArg, kAirdropId },\n"
+                  "+\t\t};\n"
+                  "+\t\tstatic int amfi_enabled[3] = { -1, -1, -1 };\n",
+                  "+\t\t\t{ kAirdropArg, kAirdropId },\n"
+                  "+\t\t\t{ kAppStoreFpArg, kAppStoreFpId },\n"
+                  "+\t\t};\n"
+                  "+\t\tstatic int amfi_enabled[4] = { -1, -1, -1, -1 };\n",
               ),
           ]
           for old, new in edits:
               cnt = txt.count(old)
-              assert cnt == 1, f"PR #486 patch anchor mismatch (count={cnt}): {old!r}"
+              assert cnt == 1, f"PR #478 patch anchor mismatch (count={cnt}): {old[:80]!r}"
               txt = txt.replace(old, new, 1)
           p.write_text(txt)
-          print("Applied PR #486 (d6b36e3a) to", p)
+          print("Applied PR #478 (c5fde897) to", p)
           PY
+
+      - name: "Apply UniXNU PR #480 (5 Mesa Turnip fixes on 85fda3b3)"
+        if: contains(inputs.steps, 'payload')
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          if [ -f patches/mesa/turnip-lrz-disable-write-on-fs-input-attachments.patch ]; then
+            echo "PR #480 already present"
+            exit 0
+          fi
+          curl -fsSL "https://github.com/UniXNU/UniXNU/commit/0087de9eaf303f8a5fe8844ff616766703b5700c.patch" -o /tmp/unixnu-480.patch
+          git apply --check /tmp/unixnu-480.patch
+          git apply /tmp/unixnu-480.patch
+          rm -f /tmp/unixnu-480.patch
+          echo "Applied PR #480 (0087de9e)"
 
       - name: Init required UniXNU submodules
         working-directory: UniXNU

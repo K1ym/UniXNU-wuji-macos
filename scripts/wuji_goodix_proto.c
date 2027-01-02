@@ -524,6 +524,8 @@ wuji_thp_tracker_recal(struct wuji_thp_tracker *t, bool skip_warmup)
 	t->last_touch_ms = 0U;
 	t->palm_halo_wr = 0U;
 	t->has_prev_raw = 0U;
+	t->flood_cool_until_ms = 0U;
+	t->flood_cool_active = 0U;
 	for (size_t i = 0; i < sizeof(t->palm_halos); i++) ((uint8_t *)t->palm_halos)[i] = 0;
 	for (size_t i = 0; i < n; i++) {
 		t->base_accum[i] = 0;
@@ -1298,6 +1300,32 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 		}
 	}
 
+	/* Common-mode charging flood guard (ported from UniXNU-iceland IcelandTouchNoise.h):
+	 * >=7 simultaneous raw or filtered contacts -> suppress frame + 120 ms cooldown. */
+	if (raw_cnt >= WUJI_THP_FLOOD_CONTACTS || cand_cnt >= WUJI_THP_FLOOD_CONTACTS) {
+		t->flood_drops++;
+		t->flood_cool_until_ms = now_ms + WUJI_THP_FLOOD_COOL_MS;
+		t->flood_cool_active = 1U;
+		t->multi_finger_streak = 0U;
+		for (size_t i = 0; i < sizeof(t->slots); i++) ((uint8_t *)t->slots)[i] = 0;
+		for (size_t i = 0; i < sizeof(t->prev); i++) ((uint8_t *)&t->prev)[i] = 0;
+		out->count = 0U;
+		return 0;
+	}
+	if (t->flood_cool_active != 0U) {
+		if ((int32_t)(t->flood_cool_until_ms - now_ms) > 0) {
+			for (size_t i = 0; i < sizeof(t->slots); i++) ((uint8_t *)t->slots)[i] = 0;
+			for (size_t i = 0; i < sizeof(t->prev); i++) ((uint8_t *)&t->prev)[i] = 0;
+			t->multi_finger_streak = 0U;
+			if (cand_cnt > 0U) {
+				t->flood_drops++;
+			}
+			out->count = 0U;
+			return 0;
+		}
+		t->flood_cool_active = 0U;
+	}
+
 	bool cand_used[WUJI_TOUCH_MAX_CONTACTS];
 	bool slot_matched[WUJI_TOUCH_MAX_CONTACTS];
 	bool slot_was_active[WUJI_TOUCH_MAX_CONTACTS];
@@ -1626,6 +1654,17 @@ wuji_thp_tracker_process_ex(struct wuji_thp_tracker *t, const int16_t *grid,
 			out->pts[out_cnt].minor_r = t->slots[s].minor_r;
 			out_cnt++;
 		}
+	}
+
+	if (out_cnt >= WUJI_THP_FLOOD_CONTACTS) {
+		t->flood_drops++;
+		t->flood_cool_until_ms = now_ms + WUJI_THP_FLOOD_COOL_MS;
+		t->flood_cool_active = 1U;
+		t->multi_finger_streak = 0U;
+		for (size_t i = 0; i < sizeof(t->slots); i++) ((uint8_t *)t->slots)[i] = 0;
+		for (size_t i = 0; i < sizeof(t->prev); i++) ((uint8_t *)&t->prev)[i] = 0;
+		out->count = 0U;
+		return 0;
 	}
 
 	/* Anti-Stuck Safety Valve: >=5 simultaneous fingers for >=15 consecutive frames -> clear & recal */

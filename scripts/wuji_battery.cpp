@@ -126,6 +126,9 @@ class WujiBattery : public IOPMPowerSource {
 	ShengBattmgr            bm = {};
 	bool                    published = false;
 	bool                    soccpLive = false;
+	bool                    loggedVolt = false;
+	bool                    loggedExt = false;
+	bool                    loggedStatus = false;
 	volatile int            chanUp = 0;
 	int32_t                 chargeAvgMa = 0;
 	bool                    draining = false;
@@ -188,7 +191,7 @@ class WujiBattery : public IOPMPowerSource {
 		}
 	}
 
-	void publishSoccpSnapshot() {
+	void publishSoccpSnapshot(bool forcePublish = false) {
 		ShengBatterySnapshot s = {};
 		sheng_battmgr_snapshot(&bm, &s);
 		if ((bm.valid >> BmCurrent) & 1U) {
@@ -255,15 +258,31 @@ class WujiBattery : public IOPMPowerSource {
 		gSoccpNotifs = bm.notifications;
 		gSoccpErrs   = bm.errors + bm.timeouts;
 
-		if (!s.charge_known && !published) return;
+		if (!published && !forcePublish &&
+		    !(s.charge_known && (s.voltage_mv > 0 || bm.cycles_done >= 1U))) {
+			return;
+		}
 		soccpLive = true;
 		gBatStage = 4;
 		if (fallbackTimer) fallbackTimer->cancelTimeout();
 		if (!published) {
 			published = true;
+			loggedVolt = (s.voltage_mv > 0);
+			loggedExt = (s.external_known != 0);
+			loggedStatus = (s.status_known != 0);
 			registerService();
-			wuji_boot_log("wuji: battery: SOCCP published %d%% %dmV %dmA ext=%d chg=%d %dW\r\n",
-			              s.percent, s.voltage_mv, s.current_ma, s.external, s.charging, s.adapter_watts);
+			wuji_boot_log("wuji: battery: SOCCP published %d%% %dmV %dmA ext=%d chg=%d %dW%s\r\n",
+			              s.percent, s.voltage_mv, s.current_ma, s.external, s.charging, s.adapter_watts,
+			              forcePublish ? " (cap-only fallback)" : "");
+		} else {
+			bool newlyRich = false;
+			if (!loggedVolt && s.voltage_mv > 0) { loggedVolt = true; newlyRich = true; }
+			if (!loggedExt && s.external_known) { loggedExt = true; newlyRich = true; }
+			if (!loggedStatus && s.status_known) { loggedStatus = true; newlyRich = true; }
+			if (newlyRich) {
+				wuji_boot_log("wuji: battery: SOCCP update %d%% %dmV %dmA ext=%d chg=%d %dW\r\n",
+				              s.percent, s.voltage_mv, s.current_ma, s.external, s.charging, s.adapter_watts);
+			}
 		}
 		updateStatus();
 	}
@@ -372,8 +391,18 @@ class WujiBattery : public IOPMPowerSource {
 	static void onReqStatic(OSObject *owner, IOTimerEventSource *) {
 		static_cast<WujiBattery *>(owner)->onReqTimeout();
 	}
+	void onFallbackTimer() {
+		if (soccpLive) return;
+		ShengBatterySnapshot s = {};
+		sheng_battmgr_snapshot(&bm, &s);
+		if (s.charge_known) {
+			publishSoccpSnapshot(true);
+			return;
+		}
+		pollVadcFallback();
+	}
 	static void onFallbackStatic(OSObject *owner, IOTimerEventSource *) {
-		static_cast<WujiBattery *>(owner)->pollVadcFallback();
+		static_cast<WujiBattery *>(owner)->onFallbackTimer();
 	}
 
 public:

@@ -54,6 +54,7 @@
 extern "C" {
 __attribute__((format(printf, 1, 2))) void wuji_boot_log(const char *fmt, ...);
 extern volatile uint32_t pagani_screen_state;
+extern volatile uint32_t pagani_input_touch_events;
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                            uint32_t *readback, uint64_t *router) __attribute__((weak_import));
 IOReturn armcpu_spi_mask(uint32_t intid, bool masked) __attribute__((weak_import));
@@ -1009,11 +1010,35 @@ void txFilterCmdHookCb(void *ctx, uint16_t opcode, const uint8_t *h4, size_t h4L
 	}
 }
 
+static void btLeOnRxAcl(const uint8_t *h4, size_t n) {
+	/* Ported from UniXNU-iceland IcelandBluetoothProbe::btLeOnRxAcl:
+	 * boost CPU/GPU governor on BLE HID ATT Handle Value Notifications (CID 0x0004, op 0x1b). */
+	if (!h4 || n < 12U || n > 65U || h4[0] != 0x02U) return;
+	const uint8_t *acl = h4 + 1;
+	const size_t totalLen = n - 1U;
+	const uint32_t hf = static_cast<uint32_t>(acl[0]) | (static_cast<uint32_t>(acl[1]) << 8);
+	if (((hf >> 12) & 3U) == 1U) return; /* continuing L2CAP fragment */
+	const uint32_t aclLen = static_cast<uint32_t>(acl[2]) | (static_cast<uint32_t>(acl[3]) << 8);
+	const uint32_t l2Len  = static_cast<uint32_t>(acl[4]) | (static_cast<uint32_t>(acl[5]) << 8);
+	if (aclLen != totalLen - 4U || l2Len != totalLen - 8U) return;
+	const uint32_t cid = static_cast<uint32_t>(acl[6]) | (static_cast<uint32_t>(acl[7]) << 8);
+	if (cid != 4U || acl[8] != 0x1bU) return;
+	static uint64_t sLastHidBoostNs = 0ULL;
+	const uint64_t now = nowNs(nullptr);
+	if (now >= sLastHidBoostNs && (now - sLastHidBoostNs) >= 80000000ULL) {
+		sLastHidBoostNs = now;
+		__atomic_fetch_add(&pagani_input_touch_events, 1U, __ATOMIC_RELEASE);
+	}
+}
+
 size_t coreReceiveCb(void *ctx, const uint8_t *bytes, size_t n) {
 	WujiBtState *st = static_cast<WujiBtState *>(ctx);
 	if (st && st->scanMode) {
 		(void)wuji_bt_scan_ring_feed_h4(&st->scanRing, bytes, n);
 		return n;
+	}
+	if (bytes && n >= 12U && bytes[0] == 0x02U) {
+		btLeOnRxAcl(bytes, n);
 	}
 	size_t taken = qbt_transport_receive(bytes, static_cast<uint32_t>(n));
 	if (st && taken > 0U && bytes && n >= 3U && bytes[0] == 0x04U &&
@@ -1855,6 +1880,9 @@ void btWorkerThread(void *arg, wait_result_t) {
 		setStage(st, "qbt-create-fail", -ENOMEM);
 		return;
 	}
+#ifdef QBT_LE_CONN_PARAM_API
+	qbt_set_le_conn_param_min_interval(st->core, 12U); /* 15 ms floor avoids macOS 27.3 WCN786x 105 ms BLE HID stall */
+#endif
 
 	wuji_bt_tx_filter_init(&st->txFilter);
 	struct qbt_transport_ops tops = { st, wakeWorker, transportPowerCb };

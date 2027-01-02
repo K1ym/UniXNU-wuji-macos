@@ -32,3 +32,4 @@
 0045-wuji-pager-peek-interrupted.patch
 0046-oppo-changed-text-pages.patch
 0047-wuji-heap-below-image.patch
+0048-upstream-pr464-flush-uncached-pages.patch

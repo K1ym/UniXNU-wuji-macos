@@ -406,7 +406,7 @@ disp_patches = [
         '    void startDirect() {\n'
         '        unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));\n'
         '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {\n'
-        '            publishOneLayer();removeProperty("IOMFBDisableFlip");return;\n'
+        '            publishOneLayer();return;\n'
         '        }\n'
         '        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);\n'
         '        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;\n'
@@ -420,7 +420,7 @@ disp_patches = [
         '            if(addedLatch)loop->removeEventSource(latchTimer);\n'
         '            if(addedFence)loop->removeEventSource(fenceTimer);\n'
         '            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);\n'
-        '            publishOneLayer();removeProperty("IOMFBDisableFlip");return;\n'
+        '            publishOneLayer();return;\n'
         '        }\n'
         '        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());',
         '    void startDirect() {\n'
@@ -461,12 +461,68 @@ disp_patches = [
         '        if(!wuji_dpu_flip(iova,effStride)){directOn=false;directBoot=true;shownSlot=-1;}'
     ),
     (
-        '            fenceTimer->setTimeoutUS(12000);\n        } else if(fenceTimer) {',
-        '            fenceTimer->setTimeoutUS(1000);\n        } else if(fenceTimer) {'
+        '        if(!fenceSince){fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}\n'
+        '        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);\n'
+        '        if(ns>=250000000ull && !fenceSlow) {\n'
+        '            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '            native_legacy_direct[12]=native_legacy_direct[12]+1;\n'
+        '            fenceSlow=true;\n'
+        '        }\n'
+        '        gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '        const bool useIrq=gopFenceIrq && known && fenceCaptured && fenceWakeSource && &native_adreno_arm_display_watch;\n'
+        '        if(useIrq && fenceTimer) {\n'
+        '            const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));\n'
+        '            fenceWatchArmed=true;\n'
+        '            native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);\n'
+        '            fenceTimer->setTimeoutUS(12000);\n'
+        '        } else if(fenceTimer) {',
+        '        if(!fenceSince){fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}\n'
+        '        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);\n'
+        '        if(ns>=250000000ull && !fenceSlow) {\n'
+        '            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '            native_legacy_direct[12]=native_legacy_direct[12]+1;\n'
+        '            fenceSlow=true;\n'
+        '        }\n'
+        '        gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '        const bool useIrq=gopFenceIrq && known && fenceCaptured && fenceWakeSource && &native_adreno_arm_display_watch;\n'
+        '        if(useIrq && fenceTimer) {\n'
+        '            const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));\n'
+        '            fenceWatchArmed=true;\n'
+        '            native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);\n'
+        '            fenceTimer->setTimeoutUS(1000);\n'
+        '        } else if(fenceTimer) {'
     ),
     (
-        '            fenceTimer->setTimeoutUS(12000);\n        } else {',
-        '            fenceTimer->setTimeoutUS(1000);\n        } else {'
+        '        if(!fenceSince) {fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}\n'
+        '        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);\n'
+        '        if(ns>=250000000ull && !fenceSlow) {\n'
+        '            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '            native_legacy_direct[12]=native_legacy_direct[12]+1;\n'
+        '            fenceSlow=true;\n'
+        '        }\n'
+        '        gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '        const bool useIrq=gopFenceIrq && known && fenceCaptured && fenceWakeSource && &native_adreno_arm_display_watch;\n'
+        '        if(useIrq && fenceTimer) {\n'
+        '            const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));\n'
+        '            fenceWatchArmed=true;\n'
+        '            native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);\n'
+        '            fenceTimer->setTimeoutUS(12000);\n'
+        '        } else if(fenceTimer) {',
+        '        if(!fenceSince) {fenceSince=mach_absolute_time();__atomic_store_n(&native_legacy_last_display_wait,fenceSince,__ATOMIC_RELAXED);native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);if(&sheng_gpu_note_display_wait)sheng_gpu_note_display_wait();}\n'
+        '        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&ns);\n'
+        '        if(ns>=250000000ull && !fenceSlow) {\n'
+        '            gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),2,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '            native_legacy_direct[12]=native_legacy_direct[12]+1;\n'
+        '            fenceSlow=true;\n'
+        '        }\n'
+        '        gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);\n'
+        '        const bool useIrq=gopFenceIrq && known && fenceCaptured && fenceWakeSource && &native_adreno_arm_display_watch;\n'
+        '        if(useIrq && fenceTimer) {\n'
+        '            const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));\n'
+        '            fenceWatchArmed=true;\n'
+        '            native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);\n'
+        '            fenceTimer->setTimeoutUS(1000);\n'
+        '        } else if(fenceTimer) {'
     ),
     (
         '        const uint32_t flush=mdp?mdp[kCtlFlush/4]:0u;\n',
@@ -492,18 +548,12 @@ disp_patches = [
     ),
     # Hook Wuji sleep/wake into setPowerState() — macOS 27.3 (26C5035r) IOMobileFramebufferLegacy has no requestPowerChange slot.
     (
-        '        IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);\n'
-        '        if(status==kIOReturnSuccess) {\n'
-        '            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);}\n'
-        '            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}\n'
-        '        }\n'
-        '        native_legacy_pm_observed(4,status,ordinal);return status;',
+        '        IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);',
         '        if(ordinal==0)wuji_dpu_vsync_irq_set_sleep(true);\n'
-        '        IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);\n'
-        '        if(status==kIOReturnSuccess) {\n'
-        '            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);}\n'
-        '            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}\n'
-        '        }\n'
+        '        IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);'
+    ),
+    (
+        '        native_legacy_pm_observed(4,status,ordinal);return status;',
         '        wuji_display_power_changed(uint32_t(ordinal),status);\n'
         '        if(ordinal==0) {\n'
         '            if(IOWorkLoop *loop=getWorkLoop()) {\n'
@@ -625,8 +675,16 @@ disp_patches = [
     ),
     (
         '    void armLatchTimer(bool initial) {\n'
+        '        wakePollArmed=false;\n'
+        '        wakePollAttempts=0;\n'
+        '        latchSuspended=false;\n'
+        '        latchLateLogged=false;\n'
         '        if(!latchTimer)return;',
         '    void armLatchTimer(bool initial) {\n'
+        '        wakePollArmed=false;\n'
+        '        wakePollAttempts=0;\n'
+        '        latchSuspended=false;\n'
+        '        latchLateLogged=false;\n'
         '        if(!latchTimer)return;\n'
         '        if(__atomic_load_n(&hwVsyncActive,__ATOMIC_ACQUIRE) && wuji_dpu_vsync_irq_active()) {\n'
         '            latchCoarseWake=false;\n'
@@ -653,16 +711,14 @@ disp_patches = [
     ),
     (
         '    void stopVsync() {\n'
-        '        if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);\n'
-        '        if(latchTimer)latchTimer->cancelTimeout();',
+        '        removeVblank(__atomic_exchange_n(&vblankOwnerId,0ull,__ATOMIC_ACQ_REL));',
         '    void stopVsync() {\n'
         '        stopWujiVsyncIrq();\n'
-        '        if(gopHwVblank && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);\n'
-        '        if(latchTimer)latchTimer->cancelTimeout();'
+        '        removeVblank(__atomic_exchange_n(&vblankOwnerId,0ull,__ATOMIC_ACQ_REL));'
     ),
     (
-        '        startVsync();startDirect();return true;',
-        '        startVsync();startDirect();startWujiVsyncIrq();return true;'
+        '        startVsync();startDirect();\n',
+        '        startVsync();startDirect();startWujiVsyncIrq();\n'
     ),
 ]
 for old_s, new_s in disp_patches:
